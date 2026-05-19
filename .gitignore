@@ -59,3 +59,6 @@ htmlcov/
 
 # --- Streamlit ---
 .streamlit/secrets.toml
+
+# Real positions — do not commit
+data/positions/positions.csv

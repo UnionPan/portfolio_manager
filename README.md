@@ -59,10 +59,32 @@ portfolio_manager/
 Repo layout, `pyproject.toml`, `.env.example`, README, positions.csv template,
 git init. Nothing runs yet. *This is what's done so far.*
 
-### Phase 1 — Data layer (1 week)
+### Phase 1 — Data layer ✅
 `core/data.py` wrappers around yfinance (prices, dividends), FRED (rates, CPI,
-VIX), SEC EDGAR (filings). Parquet caching. Output: a notebook that loads
-returns for your current holdings and plots the covariance heatmap.
+VIX), SEC EDGAR (filings metadata). Parquet caching via `core/cache.py`.
+Output: `notebooks/01_data_smoketest.ipynb` loads your holdings, fetches 2y of
+prices + benchmark, computes returns, plots normalized prices / rolling vol /
+correlation heatmap, pulls VIX + yield curve from FRED, lists recent SEC
+filings, and marks the portfolio to market.
+
+Public API:
+
+```python
+from core.data import (
+    get_prices,            # adj close prices, DataFrame indexed by date
+    get_returns,           # arithmetic or log returns
+    get_portfolio_returns, # convenience: portfolio + benchmark
+    get_fred_series,       # one FRED series (alias-aware)
+    get_fred_multi,        # multiple FRED series joined
+    get_filings,           # recent SEC filings metadata
+    resample_returns,      # daily → weekly/monthly compounding
+    MACRO_SERIES,          # alias dict: 'vix' → 'VIXCLS', etc.
+    BENCHMARKS,            # SPY/QQQ/IWM/VTI/AGG/GLD with descriptions
+)
+```
+
+All cached to `data/cache/<subdir>/` with TTLs: prices 1h, macro 6h, filings 1d.
+Pass `force_refresh=True` to bypass.
 
 ### Phase 2 — Quant core (2 weeks)
 **The meat for industry prep.**
@@ -129,4 +151,6 @@ cp .env.example .env             # fill in API keys
 
 ## Status
 
-Phase 0 (skeleton) — in progress.
+- Phase 0 (skeleton) ✅
+- Phase 1 (data layer) ✅ — 21 tests passing
+- Phase 2 (quant core) — next
