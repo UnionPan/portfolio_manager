@@ -1,0 +1,61 @@
+# --- Secrets ---
+.env
+.env.local
+*.pem
+*.key
+
+# --- Cached / generated data ---
+data/raw/
+data/cache/
+memos/*.md
+!memos/_template.md
+.duckdb/
+*.parquet
+*.feather
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.eggs/
+.installed.cfg
+*.egg
+MANIFEST
+
+# --- Virtualenv / package managers ---
+.venv/
+venv/
+env/
+.python-version
+uv.lock          # comment this OUT if you want lockfile committed; opinions vary
+pip-log.txt
+pip-delete-this-directory.txt
+
+# --- Test / type / lint caches ---
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+*-checkpoint.ipynb
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# --- Streamlit ---
+.streamlit/secrets.toml
