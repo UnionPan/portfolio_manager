@@ -15,7 +15,6 @@ dependencies = [
     "scikit-learn>=1.4",        # Ledoit-Wolf shrinkage, regressions
     "cvxpy>=1.5",               # convex portfolio optimization
     "statsmodels>=0.14",        # factor regressions, time series
-
     # --- Data sources (all free tiers) ---
     "yfinance>=0.2.40",
     "pandas-datareader>=0.10",  # FRED, Ken French data
@@ -25,28 +24,29 @@ dependencies = [
     "lxml>=5.2",
     "fredapi>=0.5",
     "python-dotenv>=1.0",
-
     # --- Storage / caching ---
     "pyarrow>=16.0",            # parquet
     "duckdb>=1.0",              # ad hoc analytics over parquet
-
+    # --- Broker (unofficial, READ-ONLY usage) ---
+    "robin-stocks>=3.0",        # Robinhood — wrapped read-only in core/broker.py
+    "pyotp>=2.9",               # TOTP for Robinhood MFA (optional path)
     # --- Agent stack ---
     "litellm>=1.40",            # unified API across Anthropic / OpenAI / etc.
     "anthropic>=0.34",
     "pydantic>=2.7",
     "tenacity>=8.3",            # retries for flaky APIs
-
-    # --- Dashboard / plotting ---
-    "streamlit>=1.35",
+    # --- Dashboard: FastAPI backend (React/Vite frontend lives in app/frontend) ---
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "httpx>=0.27",              # also used by fastapi.testclient
+    # --- Plotting (notebooks) ---
     "plotly>=5.22",
     "matplotlib>=3.9",
     "seaborn>=0.13",
-
     # --- Notebook ergonomics ---
     "jupyterlab>=4.2",
     "ipywidgets>=8.1",
     "tqdm>=4.66",
-
     # --- Logging ---
     "loguru>=0.7",
     "rich>=13.7",
@@ -60,6 +60,7 @@ dev = [
     "mypy>=1.10",
     "pre-commit>=3.7",
     "ipdb>=0.13",
+    "honcho>=1.1",              # `honcho start` runs the Procfile (api + jupyter + web)
 ]
 
 [build-system]
@@ -76,6 +77,20 @@ target-version = "py311"
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP", "B", "SIM", "RUF"]
 ignore = ["E501"]  # let the formatter handle line length
+
+[tool.ruff.lint.per-file-ignores]
+# Quant/finance math modules use conventional uppercase matrix names (P, Q,
+# Sigma, A, M) and mathematical unicode (Σ, Π, δ, τ) in docstrings. These are
+# idiomatic and clearer than ASCII-mangled alternatives, so we silence the
+# naming/ambiguous-char lints *only* for the math layer.
+"core/black_litterman.py" = ["N803", "N806", "RUF002", "RUF003"]
+"core/optimizer.py" = ["RUF002", "RUF003"]  # μ, Σ, φ, → in math docstrings
+"core/fundamentals.py" = ["N806", "RUF002"]
+"core/backtest.py" = ["N806", "RUF002"]  # W, R, T matrices; × in docstrings
+"core/online.py" = ["N806", "RUF002"]    # T, B, log_S; × in docstrings
+"tests/test_black_litterman.py" = ["N806"]  # P, Q pick-matrix names
+"tests/test_online.py" = ["RUF002"]         # × in explanatory docstrings
+"tests/test_fundamentals.py" = ["N812"]  # `import fundamentals as F` convention
 
 [tool.ruff.format]
 quote-style = "double"

@@ -1,0 +1,17 @@
+- generic [ref=e3]:
+  - banner [ref=e4]:
+    - heading "Portfolio Manager" [level=1] [ref=e5]
+    - generic [ref=e6]: analysis & rebalance proposals — never trades
+  - navigation [ref=e7]:
+    - button "Holdings" [ref=e8] [cursor=pointer]
+    - button "Risk" [ref=e9] [cursor=pointer]
+    - button "Frontier" [ref=e10] [cursor=pointer]
+    - button "Research" [ref=e11] [cursor=pointer]
+    - button "Rebalance" [ref=e12] [cursor=pointer]
+    - button "Notebook" [active] [ref=e13] [cursor=pointer]
+  - generic [ref=e49]:
+    - paragraph [ref=e50]: "Notebook failed to load: __webpack_public_path__ is not defined"
+    - paragraph [ref=e51]:
+      - text: Make sure the Jupyter backend is running with
+      - code [ref=e52]: python scripts/run_jupyter_server.py
+      - text: .

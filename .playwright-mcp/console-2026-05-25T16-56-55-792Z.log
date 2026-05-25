@@ -1,0 +1,18 @@
+[      59ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5173/node_modules/.vite/deps/chunk-MNF4PNE3.js?v=b85ba968:21608
+[   13227ms] The requested module '/node_modules/react-compiler-runtime/dist/index.js?v=b85ba968' does not provide an export named 'c'
+[   13227ms] The requested module '/node_modules/react-compiler-runtime/dist/index.js?v=b85ba968' does not provide an export named 'c'
+[   13228ms] [ERROR] The above error occurred in one of your React components:
+
+    at Lazy
+    at Suspense
+    at ErrorBoundary (http://127.0.0.1:5173/src/components/ErrorBoundary.tsx:5:16)
+    at div
+    at App (http://127.0.0.1:5173/src/App.tsx:37:25)
+
+React will try to recreate this component tree from scratch using the error boundary you provided, ErrorBoundary. @ http://127.0.0.1:5173/node_modules/.vite/deps/chunk-MNF4PNE3.js?v=b85ba968:14079
+[   13228ms] [ERROR] Tab crashed: SyntaxError: The requested module '/node_modules/react-compiler-runtime/dist/index.js?v=b85ba968' does not provide an export named 'c' {componentStack: 
+    at Lazy
+    at Suspense
+    at ErrorBoundary … at App (http://127.0.0.1:5173/src/App.tsx:37:25)} @ http://127.0.0.1:5173/src/components/ErrorBoundary.tsx:10
+[   44836ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5173/@vite/client:864
+[   46038ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5173/node_modules/.vite/deps/chunk-MNF4PNE3.js?v=bfcd6e13:21608

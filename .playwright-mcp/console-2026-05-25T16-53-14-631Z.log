@@ -1,0 +1,19 @@
+[     346ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5173/node_modules/.vite/deps/chunk-LPF6KSF2.js?v=24e3ba8d:21608
+[     382ms] [ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:5173/favicon.ico:0
+[   36168ms] The requested module '/node_modules/object-assign/index.js?v=24e3ba8d' does not provide an export named 'default'
+[   36169ms] The requested module '/node_modules/object-assign/index.js?v=24e3ba8d' does not provide an export named 'default'
+[   36170ms] [ERROR] The above error occurred in one of your React components:
+
+    at Lazy
+    at Suspense
+    at ErrorBoundary (http://127.0.0.1:5173/src/components/ErrorBoundary.tsx:5:16)
+    at div
+    at App (http://127.0.0.1:5173/src/App.tsx:37:25)
+
+React will try to recreate this component tree from scratch using the error boundary you provided, ErrorBoundary. @ http://127.0.0.1:5173/node_modules/.vite/deps/chunk-LPF6KSF2.js?v=24e3ba8d:14079
+[   36170ms] [ERROR] Tab crashed: SyntaxError: The requested module '/node_modules/object-assign/index.js?v=24e3ba8d' does not provide an export named 'default' {componentStack: 
+    at Lazy
+    at Suspense
+    at ErrorBoundary … at App (http://127.0.0.1:5173/src/App.tsx:37:25)} @ http://127.0.0.1:5173/src/components/ErrorBoundary.tsx:10
+[   91001ms] [LOG] [vite] server connection lost. Polling for restart... @ http://127.0.0.1:5173/@vite/client:864
+[   92269ms] [INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5173/node_modules/.vite/deps/chunk-MNF4PNE3.js?v=78c9f635:21608

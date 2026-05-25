@@ -9,9 +9,17 @@ data/raw/
 data/cache/
 memos/*.md
 !memos/_template.md
+proposals/*.md
+!proposals/_template.md
+agents/evals/results/
 .duckdb/
 *.parquet
 *.feather
+
+# --- Frontend (Vite + React) ---
+node_modules/
+app/frontend/dist/
+app/frontend/.vite/
 
 # --- Python ---
 __pycache__/

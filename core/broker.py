@@ -1,0 +1,336 @@
+"""Robinhood broker integration — READ-ONLY by design.
+
+This module wraps the unofficial `robin_stocks` library. We expose only the
+account-state and market-data getters; order-placing and money-movement
+functions are intentionally NOT wrapped. If you ever want to place an order
+you must `import robin_stocks.robinhood` yourself — making that an explicit
+choice, not an accident.
+
+Auth model
+----------
+- Username and password are read from `RH_USERNAME` and `RH_PASSWORD` in `.env`.
+- MFA: by default we prompt interactively for the 6-digit code. If you set
+  `RH_MFA_TOTP_SEED` (the base32 seed extracted when you set up MFA), we use
+  `pyotp` to generate the code automatically.
+- robin_stocks pickles the auth token under `~/.tokens/robinhood{label}.pickle`
+  where `label` is whatever you pass as `pickle_label` to the constructor
+  (default empty → `~/.tokens/robinhood.pickle`). Subsequent calls within the
+  token's lifetime (default 24h) skip the login flow entirely. The path is
+  controlled by the library, not by us — only the label is configurable.
+
+Output model
+------------
+Every getter returns a pandas DataFrame or a plain dict — never a raw
+robin_stocks response object. This keeps the rest of the codebase blissfully
+unaware that Robinhood exists.
+"""
+
+from __future__ import annotations
+
+import getpass
+import os
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from dotenv import load_dotenv
+from loguru import logger
+
+load_dotenv()
+
+# Lazy import: robin_stocks is heavy and brings in selenium under some configs.
+# We only pull it in when someone actually instantiates the client.
+_rh: Any = None
+
+
+def _import_rh() -> Any:
+    global _rh
+    if _rh is None:
+        import robin_stocks.robinhood as rh
+
+        _rh = rh
+    return _rh
+
+
+class RobinhoodClient:
+    """Read-only Robinhood account client.
+
+    Usage
+    -----
+    >>> client = RobinhoodClient()
+    >>> client.login()                       # interactive MFA prompt
+    >>> df = client.get_holdings()           # DataFrame in positions.csv schema
+    >>> client.refresh_positions_csv()       # writes data/positions/positions.csv
+
+    The client is intentionally narrow. To get something it doesn't expose,
+    either add a method here (preferred — keeps the read-only contract centralized)
+    or `import robin_stocks` directly (deliberate, not accidental).
+    """
+
+    def __init__(self, pickle_label: str | None = None) -> None:
+        """
+        Parameters
+        ----------
+        pickle_label : str
+            Label appended to the cached token filename, so you can keep
+            separate sessions for separate accounts. Empty string (default)
+            uses `~/.tokens/robinhood.pickle`. `"trading"` would use
+            `~/.tokens/robinhoodtrading.pickle`. This is a library
+            constraint — we can only control the label, not the full path.
+        """
+        self._rh = _import_rh()
+        self._logged_in = False
+        # Constructor arg wins; otherwise fall back to env var; otherwise default empty.
+        self.pickle_label = (
+            pickle_label if pickle_label is not None else os.getenv("RH_PICKLE_LABEL", "")
+        )
+        # The library writes to ~/.tokens/<...>; ensure the directory exists.
+        (Path.home() / ".tokens").mkdir(parents=True, exist_ok=True)
+
+    # ---- Auth -------------------------------------------------------- #
+
+    def login(self, *, force: bool = False) -> None:
+        """Log in to Robinhood.
+
+        If a valid pickled token exists, robin_stocks reuses it silently —
+        no credentials or MFA prompt. Pass `force=True` to wipe the token
+        and re-auth from scratch (useful if the token went stale).
+        """
+        if self._logged_in and not force:
+            return
+
+        if force:
+            # The library's path is ~/.tokens/robinhood{label}.pickle
+            cached = Path.home() / ".tokens" / f"robinhood{self.pickle_label}.pickle"
+            if cached.exists():
+                cached.unlink()
+                logger.info(f"removed cached token at {cached}")
+
+        username = os.getenv("RH_USERNAME", "").strip()
+        password = os.getenv("RH_PASSWORD", "").strip()
+        if not username or not password:
+            raise RuntimeError(
+                "RH_USERNAME / RH_PASSWORD missing in .env. "
+                "Set them, or use force=False with an existing pickle token."
+            )
+
+        mfa_code = self._mfa_code()
+
+        # Only pass pickle_name if we have a non-empty label; the library's
+        # default (empty) already gives ~/.tokens/robinhood.pickle.
+        login_kwargs = {
+            "username": username,
+            "password": password,
+            "mfa_code": mfa_code,
+            "store_session": True,
+        }
+        if self.pickle_label:
+            login_kwargs["pickle_name"] = self.pickle_label
+        self._rh.login(**login_kwargs)
+        self._logged_in = True
+        logger.info("logged in to Robinhood")
+
+    def _mfa_code(self) -> str | None:
+        """Resolve a current MFA code. None if no MFA — robin_stocks will prompt."""
+        seed = os.getenv("RH_MFA_TOTP_SEED", "").strip()
+        if seed:
+            import pyotp
+
+            return pyotp.TOTP(seed).now()
+        # Interactive prompt — only if stdin is a TTY (i.e. not in CI/notebook)
+        if os.isatty(0):
+            try:
+                return getpass.getpass("Robinhood MFA code: ").strip() or None
+            except (EOFError, KeyboardInterrupt):
+                return None
+        return None
+
+    def logout(self) -> None:
+        self._rh.logout()
+        self._logged_in = False
+
+    # ---- Account state ---------------------------------------------- #
+
+    def get_account_profile(self) -> dict[str, Any]:
+        """Account-level snapshot: cash, buying power, settled funds, etc."""
+        self.login()
+        return dict(self._rh.load_account_profile() or {})
+
+    def get_portfolio_profile(self) -> dict[str, Any]:
+        """Portfolio-level snapshot: total equity, day P&L per Robinhood."""
+        self.login()
+        return dict(self._rh.load_portfolio_profile() or {})
+
+    def get_cash(self) -> float:
+        """Just the cash balance, as a float in USD."""
+        prof = self.get_account_profile()
+        # 'cash' is the standard field; some account types use 'portfolio_cash'.
+        for key in ("cash", "portfolio_cash", "buying_power"):
+            if key in prof:
+                try:
+                    return float(prof[key])
+                except (TypeError, ValueError):
+                    continue
+        return 0.0
+
+    # ---- Holdings → positions.csv schema ---------------------------- #
+
+    def get_holdings(self) -> pd.DataFrame:
+        """Current equity holdings as a DataFrame.
+
+        Columns: ticker, shares, cost_basis, last_price, market_value,
+                 equity_pct, unrealized_pnl, unrealized_pnl_pct, name.
+
+        This is the canonical method for populating positions.csv.
+        """
+        self.login()
+        raw = self._rh.build_holdings() or {}
+        if not raw:
+            return pd.DataFrame(
+                columns=[
+                    "ticker", "shares", "cost_basis", "last_price",
+                    "market_value", "equity_pct", "unrealized_pnl",
+                    "unrealized_pnl_pct", "name",
+                ]
+            )
+
+        rows = []
+        for ticker, info in raw.items():
+            shares = float(info.get("quantity", 0) or 0)
+            cost_basis = float(info.get("average_buy_price", 0) or 0)
+            price = float(info.get("price", 0) or 0)
+            equity = float(info.get("equity", 0) or 0)
+            pct = float(info.get("percentage", 0) or 0)
+            equity_change = float(info.get("equity_change", 0) or 0)
+            rows.append(
+                {
+                    "ticker": ticker.upper(),
+                    "shares": shares,
+                    "cost_basis": cost_basis,
+                    "last_price": price,
+                    "market_value": equity,
+                    "equity_pct": pct,
+                    "unrealized_pnl": equity_change,
+                    "unrealized_pnl_pct": (
+                        equity_change / (shares * cost_basis) if shares * cost_basis else 0.0
+                    ),
+                    "name": info.get("name", ""),
+                }
+            )
+        return pd.DataFrame(rows).sort_values("market_value", ascending=False).reset_index(drop=True)
+
+    def refresh_positions_csv(
+        self,
+        path: str | Path | None = None,
+        include_cash: bool = True,
+    ) -> Path:
+        """Write current Robinhood holdings to positions.csv in our schema.
+
+        The schema is (ticker, shares, cost_basis, acquired, cash, as_of) —
+        same as `data/positions/positions.csv.example`. `acquired` is left
+        blank because robin_stocks's build_holdings doesn't expose lot dates.
+
+        Returns the path written.
+        """
+        if path is None:
+            project_root = Path(__file__).resolve().parent.parent
+            path = project_root / "data" / "positions" / "positions.csv"
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        holdings = self.get_holdings()
+        cash = self.get_cash() if include_cash else 0.0
+        today = date.today().isoformat()
+
+        out = pd.DataFrame(
+            {
+                "ticker": holdings["ticker"],
+                "shares": holdings["shares"],
+                "cost_basis": holdings["cost_basis"],
+                "acquired": "",
+            }
+        )
+        # Broadcast cash + as_of into the first row only (our from_csv reads it there).
+        out["cash"] = ""
+        out["as_of"] = ""
+        if len(out) > 0:
+            out.loc[0, "cash"] = f"{cash:.2f}"
+            out.loc[0, "as_of"] = today
+        else:
+            # No holdings — still emit a row so cash is preserved.
+            out = pd.DataFrame(
+                [{"ticker": "", "shares": 0, "cost_basis": 0, "acquired": "",
+                  "cash": f"{cash:.2f}", "as_of": today}]
+            )
+
+        out.to_csv(path, index=False)
+        logger.info(f"wrote {len(holdings)} positions + ${cash:,.2f} cash to {path}")
+        return path
+
+    # ---- History (for performance attribution, Phase 2) -------------- #
+
+    def get_dividends(self) -> pd.DataFrame:
+        """All dividend payments. Useful for total-return computation."""
+        self.login()
+        rows = self._rh.get_dividends() or []
+        if not rows:
+            return pd.DataFrame()
+        df = pd.DataFrame(rows)
+        for col in ("amount", "rate", "position", "withholding"):
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+        for col in ("paid_at", "payable_date", "record_date"):
+            if col in df.columns:
+                df[col] = pd.to_datetime(df[col], errors="coerce", utc=True).dt.tz_localize(None)
+        return df
+
+    def get_bank_transfers(self) -> pd.DataFrame:
+        """Deposit / withdrawal history. Net these to get true cost basis."""
+        self.login()
+        rows = self._rh.get_bank_transfers() or []
+        if not rows:
+            return pd.DataFrame()
+        df = pd.DataFrame(rows)
+        if "amount" in df.columns:
+            df["amount"] = pd.to_numeric(df["amount"], errors="coerce")
+        if "created_at" in df.columns:
+            df["created_at"] = pd.to_datetime(df["created_at"], errors="coerce", utc=True).dt.tz_localize(None)
+        return df
+
+    def get_open_stock_orders(self) -> pd.DataFrame:
+        """Currently-open (unfilled) orders. We're read-only — never placing them,
+        but the agent can use this to know what the user has working."""
+        self.login()
+        rows = self._rh.get_all_open_stock_orders() or []
+        return pd.DataFrame(rows)
+
+    # ---- Market data via Robinhood (free quotes, news, etc.) -------- #
+
+    def get_quotes(self, symbols: list[str] | str) -> pd.DataFrame:
+        """Current quotes. Robinhood's feed; useful as a yfinance cross-check."""
+        self.login()
+        if isinstance(symbols, str):
+            symbols = [symbols]
+        rows = self._rh.get_quotes(symbols) or []
+        return pd.DataFrame([r for r in rows if r])
+
+    def get_fundamentals(self, symbols: list[str] | str) -> pd.DataFrame:
+        """Robinhood's basic fundamentals: PE, market cap, sector, dividend yield."""
+        self.login()
+        if isinstance(symbols, str):
+            symbols = [symbols]
+        rows = self._rh.get_fundamentals(symbols) or []
+        return pd.DataFrame([r for r in rows if r])
+
+    def get_news(self, symbol: str) -> pd.DataFrame:
+        """Recent news headlines for one symbol, as Robinhood sees them."""
+        self.login()
+        rows = self._rh.get_news(symbol) or []
+        return pd.DataFrame(rows)
+
+    def get_earnings(self, symbol: str) -> pd.DataFrame:
+        """Earnings calendar + history for one symbol."""
+        self.login()
+        rows = self._rh.get_earnings(symbol) or []
+        return pd.DataFrame(rows)

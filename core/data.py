@@ -16,7 +16,9 @@ Caching: every fetcher is wrapped in `parquet_cache` and writes to
 
 from __future__ import annotations
 
+import html as html_lib
 import os
+import re
 from datetime import date, datetime, timedelta
 from typing import Literal
 
@@ -153,6 +155,53 @@ def get_returns(
 
 
 # ---------------------------------------------------------------------- #
+# Earnings calendar (yfinance)
+# ---------------------------------------------------------------------- #
+
+_EARNINGS_COLMAP = {
+    "EPS Estimate": "eps_estimate",
+    "Reported EPS": "eps_reported",
+    "Surprise(%)": "surprise_pct",
+}
+
+
+@parquet_cache(ttl=timedelta(hours=12), subdir="earnings")
+def get_earnings_calendar(ticker: str, limit: int = 12) -> pd.DataFrame:
+    """Past and upcoming earnings dates for a ticker, via yfinance.
+
+    Returns a DataFrame indexed by `earnings_date` (most-recent first) with
+    columns: eps_estimate, eps_reported, surprise_pct. Future dates have NaN in
+    the reported columns — that's how you spot the *next* earnings date. Returns
+    an empty (correctly-typed) frame if Yahoo has no earnings data (e.g. ETFs).
+    """
+    ticker = ticker.upper().strip()
+    cols = ["eps_estimate", "eps_reported", "surprise_pct"]
+    try:
+        raw = yf.Ticker(ticker).get_earnings_dates(limit=limit)
+    except Exception as exc:
+        logger.warning(f"earnings calendar unavailable for {ticker}: {exc}")
+        raw = None
+    if raw is None or raw.empty:
+        return pd.DataFrame(columns=cols, index=pd.DatetimeIndex([], name="earnings_date"))
+
+    df = raw.rename(columns=_EARNINGS_COLMAP)
+    df = df[[c for c in cols if c in df.columns]].copy()
+    df.index = pd.to_datetime(df.index).tz_localize(None)
+    df.index.name = "earnings_date"
+    return df.sort_index(ascending=False)
+
+
+def next_earnings_date(ticker: str, today: date | None = None) -> pd.Timestamp | None:
+    """The next scheduled earnings date at/after `today` (None if unknown)."""
+    cal = get_earnings_calendar(ticker)
+    if cal.empty:
+        return None
+    cutoff = pd.Timestamp(today or datetime.now().date())
+    upcoming = cal.index[cal.index >= cutoff]
+    return upcoming.min() if len(upcoming) else None
+
+
+# ---------------------------------------------------------------------- #
 # Macro (FRED)
 # ---------------------------------------------------------------------- #
 
@@ -227,6 +276,66 @@ def _edgar_headers() -> dict[str, str]:
     return {"User-Agent": ua, "Accept": "application/json"}
 
 
+def ticker_to_cik(ticker: str) -> str:
+    """Resolve an equity ticker to its zero-padded 10-digit SEC CIK.
+
+    Downloads SEC's ticker→CIK map (cached by requests' own connection; the
+    file is small and rarely changes). Shared by `get_filings` and
+    `core.fundamentals`. Raises ValueError if the ticker isn't found.
+    """
+    ticker = ticker.upper().strip()
+    r = requests.get(
+        "https://www.sec.gov/files/company_tickers.json",
+        headers=_edgar_headers(),
+        timeout=15,
+    )
+    r.raise_for_status()
+    for row in r.json().values():
+        if row["ticker"].upper() == ticker:
+            return str(row["cik_str"]).zfill(10)
+    raise ValueError(f"no CIK found on EDGAR for ticker {ticker!r}")
+
+
+# SIC ranges that mark a financial filer (banks, insurers, brokers, REITs, etc.)
+# whose financial statements don't fit a standard industrial template.
+_FINANCIAL_SIC_RANGE = (6000, 6999)
+
+
+def get_company_metadata(ticker: str) -> dict[str, str | int | bool]:
+    """SEC submissions metadata for a ticker: SIC sector, fiscal year-end, type.
+
+    Returns a flat dict: {cik, name, sic, sic_description, is_financial,
+    fiscal_year_end, entity_type, exchanges, category}. `is_financial` is True
+    when the SIC code falls in 6000-6999 (finance/insurance/real estate) — used
+    by `core.fundamentals` to pick the right statement template. Values are ''
+    / 0 when SEC doesn't report them.
+    """
+    ticker = ticker.upper().strip()
+    cik = ticker_to_cik(ticker)
+    r = requests.get(
+        f"https://data.sec.gov/submissions/CIK{cik}.json",
+        headers=_edgar_headers(),
+        timeout=15,
+    )
+    r.raise_for_status()
+    j = r.json()
+    sic_raw = str(j.get("sic", "")).strip()
+    sic = int(sic_raw) if sic_raw.isdigit() else 0
+    lo, hi = _FINANCIAL_SIC_RANGE
+    return {
+        "ticker": ticker,
+        "cik": cik,
+        "name": j.get("name", ""),
+        "sic": sic,
+        "sic_description": j.get("sicDescription", ""),
+        "is_financial": lo <= sic <= hi,
+        "fiscal_year_end": j.get("fiscalYearEnd", ""),
+        "entity_type": j.get("entityType", ""),
+        "exchanges": ", ".join(j.get("exchanges", []) or []),
+        "category": j.get("category", ""),
+    }
+
+
 @parquet_cache(ttl=timedelta(days=1), subdir="filings")
 def get_filings(
     ticker: str,
@@ -238,27 +347,12 @@ def get_filings(
     Returns a DataFrame with columns:
         form, filing_date, accession, primary_doc, primary_doc_description, url
 
-    Phase 1 only fetches metadata. Phase 3 will add a `parse_filing` that
-    pulls the XBRL financial facts out of the primary document.
+    Metadata only — for the structured financial facts, use
+    `core.fundamentals.get_fundamentals`, which hits the XBRL companyfacts API.
     """
     filing_types = filing_types or ["10-K", "10-Q", "8-K"]
     ticker = ticker.upper().strip()
-
-    # Resolve ticker → CIK
-    r = requests.get(
-        "https://www.sec.gov/files/company_tickers.json",
-        headers=_edgar_headers(),
-        timeout=15,
-    )
-    r.raise_for_status()
-    table = r.json()
-    cik = None
-    for row in table.values():
-        if row["ticker"].upper() == ticker:
-            cik = str(row["cik_str"]).zfill(10)
-            break
-    if cik is None:
-        raise ValueError(f"no CIK found on EDGAR for ticker {ticker!r}")
+    cik = ticker_to_cik(ticker)
 
     # Pull recent filings
     r = requests.get(
@@ -321,3 +415,154 @@ def resample_returns(returns: pd.DataFrame, kind: SnapshotKind = "weekly") -> pd
     """Compound daily returns to weekly/monthly. Used by long-horizon backtests."""
     rule = {"daily": "D", "weekly": "W-FRI", "monthly": "ME"}[kind]
     return (1 + returns).resample(rule).prod() - 1
+
+
+# ---------------------------------------------------------------------- #
+# News (Alpha Vantage free tier)
+# ---------------------------------------------------------------------- #
+
+
+def _alpha_vantage_key() -> str:
+    key = os.getenv("ALPHA_VANTAGE_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError(
+            "ALPHA_VANTAGE_API_KEY not set. Get one free at "
+            "https://www.alphavantage.co/support/#api-key and add it to .env."
+        )
+    return key
+
+
+@parquet_cache(ttl=timedelta(hours=1), subdir="news")
+def get_news(ticker: str, limit: int = 20) -> pd.DataFrame:
+    """Recent news articles for a ticker via Alpha Vantage NEWS_SENTIMENT.
+
+    Returns a DataFrame (most-recent first) with columns:
+        published, title, source, summary, url, overall_sentiment_label,
+        ticker_sentiment_score, ticker_sentiment_label
+
+    `ticker_sentiment_*` are Alpha Vantage's per-article sentiment *for this
+    specific ticker* (a number in roughly [-1, 1] and a bucketed label), which
+    is more useful than the article-wide `overall_sentiment_label`. Free tier
+    is rate-limited (~25 req/day) so results are cached for an hour.
+    """
+    ticker = ticker.upper().strip()
+    r = requests.get(
+        "https://www.alphavantage.co/query",
+        params={
+            "function": "NEWS_SENTIMENT",
+            "tickers": ticker,
+            "sort": "LATEST",
+            "limit": limit,
+            "apikey": _alpha_vantage_key(),
+        },
+        timeout=20,
+    )
+    r.raise_for_status()
+    payload = r.json()
+
+    # Alpha Vantage signals throttling / errors via "Note" / "Information"
+    # keys rather than HTTP status codes.
+    if "feed" not in payload:
+        msg = payload.get("Note") or payload.get("Information") or str(payload)[:200]
+        raise RuntimeError(f"Alpha Vantage returned no feed for {ticker}: {msg}")
+
+    rows = []
+    for art in payload["feed"][:limit]:
+        ts = art.get("time_published", "")
+        published = pd.to_datetime(ts, format="%Y%m%dT%H%M%S", errors="coerce")
+        # Per-ticker sentiment lives in a nested list keyed by ticker.
+        tsent = next(
+            (t for t in art.get("ticker_sentiment", []) if t.get("ticker") == ticker),
+            {},
+        )
+        rows.append(
+            {
+                "published": published,
+                "title": art.get("title", ""),
+                "source": art.get("source", ""),
+                "summary": art.get("summary", ""),
+                "url": art.get("url", ""),
+                "overall_sentiment_label": art.get("overall_sentiment_label", ""),
+                "ticker_sentiment_score": pd.to_numeric(
+                    tsent.get("ticker_sentiment_score"), errors="coerce"
+                ),
+                "ticker_sentiment_label": tsent.get("ticker_sentiment_label", ""),
+            }
+        )
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        df = df.sort_values("published", ascending=False).reset_index(drop=True)
+    df["ticker"] = ticker
+    return df
+
+
+# ---------------------------------------------------------------------- #
+# SEC filing full text
+# ---------------------------------------------------------------------- #
+
+# Crude but dependency-free HTML→text: drop script/style blocks, then tags.
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"[ \t\r\f\v]+")
+_BLANKLINES_RE = re.compile(r"\n\s*\n\s*\n+")
+
+
+def _html_to_text(html: str) -> str:
+    """Strip HTML to readable plain text without a parser dependency.
+
+    Good enough for pulling an excerpt out of a SEC filing for an LLM to read;
+    not a substitute for a real parser if you need structure.
+    """
+    text = _SCRIPT_STYLE_RE.sub(" ", html)
+    text = _TAG_RE.sub(" ", text)
+    text = html_lib.unescape(text)
+    text = _WS_RE.sub(" ", text)
+    text = _BLANKLINES_RE.sub("\n\n", text)
+    return text.strip()
+
+
+def get_filing_text(
+    ticker: str,
+    form: str = "10-K",
+    keyword: str | None = None,
+    max_chars: int = 8000,
+) -> dict[str, str]:
+    """Plain-text excerpt of the latest filing of `form` for `ticker`.
+
+    Returns a dict: {ticker, form, filing_date, url, excerpt}. `excerpt` is the
+    stripped document text, truncated to `max_chars`. If `keyword` is given, the
+    excerpt is centered on the first case-insensitive match instead of the head
+    of the document — handy for "what does the latest 10-K say about <topic>".
+
+    Returns an `excerpt` of '' (empty) if no filing of that form is found, so
+    callers / tools can report 'no filing' rather than raise.
+    """
+    ticker = ticker.upper().strip()
+    filings = get_filings(ticker, filing_types=[form], limit=1)
+    if filings.empty:
+        return {"ticker": ticker, "form": form, "filing_date": "", "url": "", "excerpt": ""}
+
+    row = filings.iloc[0]
+    url = str(row["url"])
+    r = requests.get(url, headers={"User-Agent": _edgar_headers()["User-Agent"]}, timeout=30)
+    r.raise_for_status()
+    text = _html_to_text(r.text)
+
+    if keyword:
+        pos = text.lower().find(keyword.lower())
+        if pos != -1:
+            half = max_chars // 2
+            start = max(0, pos - half)
+            text = text[start : start + max_chars]
+        else:
+            text = text[:max_chars]
+    else:
+        text = text[:max_chars]
+
+    return {
+        "ticker": ticker,
+        "form": form,
+        "filing_date": str(pd.Timestamp(row["filing_date"]).date()),
+        "url": url,
+        "excerpt": text,
+    }

@@ -1,0 +1,46 @@
+- generic [ref=e3]:
+  - banner [ref=e4]:
+    - heading "Portfolio Manager" [level=1] [ref=e5]
+    - generic [ref=e6]: analysis & rebalance proposals — never trades
+  - navigation [ref=e7]:
+    - button "Holdings" [ref=e8] [cursor=pointer]
+    - button "Risk" [ref=e9] [cursor=pointer]
+    - button "Frontier" [ref=e10] [cursor=pointer]
+    - button "Research" [ref=e11] [cursor=pointer]
+    - button "Rebalance" [ref=e12] [cursor=pointer]
+    - button "Notebook" [ref=e13] [cursor=pointer]
+  - generic [ref=e14]:
+    - generic [ref=e15]:
+      - generic [ref=e16]:
+        - generic [ref=e17]: Market value
+        - generic [ref=e18]: $17,258
+      - generic [ref=e19]:
+        - generic [ref=e20]: Cash
+        - generic [ref=e21]: $5,000
+      - generic [ref=e22]:
+        - generic [ref=e23]: Positions
+        - generic [ref=e24]: "2"
+      - generic [ref=e25]:
+        - generic [ref=e26]: As of
+        - generic [ref=e27]: 2026-05-18
+    - generic [ref=e28]:
+      - heading "Weights & unrealized P&L" [level=2] [ref=e29]
+      - table [ref=e30]:
+        - rowgroup [ref=e31]:
+          - row "Ticker Weight Unrealized P&L" [ref=e32]:
+            - columnheader "Ticker" [ref=e33]
+            - columnheader "Weight" [ref=e34]
+            - columnheader "Unrealized P&L" [ref=e35]
+        - rowgroup [ref=e36]:
+          - row "VTI 53.1% $3,295" [ref=e37]:
+            - cell "VTI" [ref=e38]
+            - cell "53.1%" [ref=e39]
+            - cell "$3,295" [ref=e40]
+          - row "CASH 29.0% —" [ref=e41]:
+            - cell "CASH" [ref=e42]
+            - cell "29.0%" [ref=e43]
+            - cell "—" [ref=e44]
+          - row "AAPL 17.9% $1,383" [ref=e45]:
+            - cell "AAPL" [ref=e46]
+            - cell "17.9%" [ref=e47]
+            - cell "$1,383" [ref=e48]

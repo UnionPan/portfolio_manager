@@ -1,0 +1,21 @@
+Total messages: 8 (Errors: 5, Warnings: 0)
+
+[DEBUG] [vite] connecting... @ http://127.0.0.1:5173/@vite/client:732
+[DEBUG] [vite] connected. @ http://127.0.0.1:5173/@vite/client:826
+[INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5173/node_modules/.vite/deps/chunk-LPF6KSF2.js?v=24e3ba8d:21608
+[ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:5173/favicon.ico:0
+[ERROR] The above error occurred in one of your React components:
+
+    at Lazy
+    at Suspense
+    at ErrorBoundary (http://127.0.0.1:5173/src/components/ErrorBoundary.tsx:5:16)
+    at div
+    at App (http://127.0.0.1:5173/src/App.tsx:37:25)
+
+React will try to recreate this component tree from scratch using the error boundary you provided, ErrorBoundary. @ http://127.0.0.1:5173/node_modules/.vite/deps/chunk-LPF6KSF2.js?v=24e3ba8d:14079
+[ERROR] Tab crashed: SyntaxError: The requested module '/node_modules/object-assign/index.js?v=24e3ba8d' does not provide an export named 'default' {componentStack: 
+    at Lazy
+    at Suspense
+    at ErrorBoundary … at App (http://127.0.0.1:5173/src/App.tsx:37:25)} @ http://127.0.0.1:5173/src/components/ErrorBoundary.tsx:10
+The requested module '/node_modules/object-assign/index.js?v=24e3ba8d' does not provide an export named 'default'
+The requested module '/node_modules/object-assign/index.js?v=24e3ba8d' does not provide an export named 'default'

@@ -1,0 +1,6 @@
+Total messages: 4 (Errors: 1, Warnings: 0)
+
+[DEBUG] [vite] connecting... @ http://127.0.0.1:5173/@vite/client:732
+[DEBUG] [vite] connected. @ http://127.0.0.1:5173/@vite/client:826
+[INFO] %cDownload the React DevTools for a better development experience: https://reactjs.org/link/react-devtools font-weight:bold @ http://127.0.0.1:5173/node_modules/.vite/deps/chunk-LPF6KSF2.js?v=24e3ba8d:21608
+[ERROR] Failed to load resource: the server responded with a status of 404 (Not Found) @ http://127.0.0.1:5173/favicon.ico:0
