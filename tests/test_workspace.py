@@ -64,3 +64,15 @@ def test_contents_manager_sees_only_data_and_notebooks(tmp_path: Path) -> None:
     # readable through the symlink
     listing = cm.get("data/positions", content=True)
     assert "positions.csv.example" in {c["name"] for c in listing["content"]}
+
+
+def test_jupyter_server_command_uses_workspace_root(tmp_path: Path) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "run_jupyter_server", Path(__file__).parent.parent / "scripts" / "run_jupyter_server.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cmd = mod.build_command(tmp_path / "workspace")
+    joined = " ".join(cmd)
+    assert f"--ServerApp.root_dir={tmp_path / 'workspace'}" in joined
+    assert "server" in cmd  # still launches `jupyter server`
