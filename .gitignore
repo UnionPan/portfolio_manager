@@ -70,3 +70,9 @@ htmlcov/
 
 # Real positions — do not commit
 data/positions/positions.csv
+
+# Paper-trading ledger (personal virtual account state)
+data/paper/
+
+# Scoped Jupyter workspace (symlinks to data/ and notebooks/)
+workspace/

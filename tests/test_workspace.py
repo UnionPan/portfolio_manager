@@ -1,0 +1,66 @@
+"""Tests for the scoped Jupyter workspace root (scripts.workspace).
+
+The embedded notebook + Open Lab serve their file browser from a `workspace/`
+dir that symlinks only `data/` and `notebooks/`, so secrets and source stay
+hidden. These tests assert the symlink wiring and that Jupyter's contents
+manager sees exactly those two folders through the links.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+_SPEC = importlib.util.spec_from_file_location(
+    "workspace", Path(__file__).parent.parent / "scripts" / "workspace.py"
+)
+workspace = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(workspace)
+
+
+def _fake_project(root: Path) -> Path:
+    (root / "data" / "positions").mkdir(parents=True)
+    (root / "data" / "positions" / "positions.csv.example").write_text("ticker,shares\n")
+    (root / "notebooks").mkdir()
+    (root / "notebooks" / "scratch.ipynb").write_text("{}")
+    (root / "core").mkdir()  # must NOT be exposed
+    (root / ".env").write_text("SECRET=x")  # must NOT be exposed
+    return root
+
+
+def test_creates_symlinks(tmp_path: Path) -> None:
+    proj = _fake_project(tmp_path)
+    ws = workspace.ensure_workspace(proj)
+    assert ws == proj / "workspace"
+    assert (ws / "data").is_symlink()
+    assert (ws / "notebooks").is_symlink()
+    assert (ws / "data").resolve() == (proj / "data").resolve()
+
+
+def test_idempotent(tmp_path: Path) -> None:
+    proj = _fake_project(tmp_path)
+    workspace.ensure_workspace(proj)
+    ws = workspace.ensure_workspace(proj)  # second call must not raise
+    assert (ws / "notebooks").resolve() == (proj / "notebooks").resolve()
+
+
+def test_recreates_broken_symlink(tmp_path: Path) -> None:
+    proj = _fake_project(tmp_path)
+    ws = workspace.ensure_workspace(proj)
+    (ws / "data").unlink()
+    (ws / "data").symlink_to(proj / "core")  # wrong target
+    workspace.ensure_workspace(proj)  # should fix it
+    assert (ws / "data").resolve() == (proj / "data").resolve()
+
+
+def test_contents_manager_sees_only_data_and_notebooks(tmp_path: Path) -> None:
+    proj = _fake_project(tmp_path)
+    ws = workspace.ensure_workspace(proj)
+    from jupyter_server.services.contents.filemanager import FileContentsManager
+
+    cm = FileContentsManager(root_dir=str(ws))
+    names = {c["name"] for c in cm.get("", content=True)["content"]}
+    assert names == {"data", "notebooks"}
+    # readable through the symlink
+    listing = cm.get("data/positions", content=True)
+    assert "positions.csv.example" in {c["name"] for c in listing["content"]}
