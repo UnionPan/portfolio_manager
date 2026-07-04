@@ -14,7 +14,7 @@ them yourself. It never places an order.
 ## Live demo
 
 A static snapshot of the dashboard is deployed to GitHub Pages:
-**https://unionpan.github.io/portfolio_manager/**
+**https://yunianpan.com/portfolio_manager/**
 
 It's the real frontend built with `VITE_DEMO=1` — every number is a bundled
 synthetic fixture, not a live portfolio. The agents and the embedded JupyterLab
