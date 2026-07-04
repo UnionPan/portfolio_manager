@@ -1,6 +1,6 @@
 [project]
 name = "portfolio_manager"
-version = "0.0.1"
+dynamic = ["version"]
 description = "Personal agentic portfolio dashboard — analysis, optimization, and LLM-driven research for manual rebalancing."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -39,6 +39,7 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn[standard]>=0.29",
     "httpx>=0.27",              # also used by fastapi.testclient
+    "honcho>=1.1",              # `portfolio-manager start` runs the Procfile (api + jupyter + lab + web)
     # --- Plotting (notebooks) ---
     "plotly>=5.22",
     "matplotlib>=3.9",
@@ -60,19 +61,28 @@ dev = [
     "mypy>=1.10",
     "pre-commit>=3.7",
     "ipdb>=0.13",
-    "honcho>=1.1",              # `honcho start` runs the Procfile (api + jupyter + lab + web)
 ]
+
+[project.scripts]
+portfolio-manager = "pm.cli:main"
+pm = "pm.cli:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "pm/__init__.py"
+
 [tool.hatch.build.targets.wheel]
-packages = ["core", "agents"]
+packages = ["core", "agents", "pm"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# Research notebooks and Jupyter checkpoints are artifacts, not source — keep
+# them out of the lint gate so `ruff check .` reflects the shipped code only.
+extend-exclude = ["notebooks", "**/.ipynb_checkpoints", "*.ipynb"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP", "B", "SIM", "RUF"]
