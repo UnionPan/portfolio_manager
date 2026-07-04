@@ -3168,7 +3168,6 @@ wheels = [
 
 [[package]]
 name = "portfolio-manager"
-version = "0.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
@@ -3177,6 +3176,7 @@ dependencies = [
     { name = "duckdb" },
     { name = "fastapi" },
     { name = "fredapi" },
+    { name = "honcho" },
     { name = "httpx" },
     { name = "ipywidgets" },
     { name = "jupyterlab" },
@@ -3208,7 +3208,6 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
-    { name = "honcho" },
     { name = "ipdb" },
     { name = "mypy" },
     { name = "pre-commit" },
@@ -3225,7 +3224,7 @@ requires-dist = [
     { name = "duckdb", specifier = ">=1.0" },
     { name = "fastapi", specifier = ">=0.110" },
     { name = "fredapi", specifier = ">=0.5" },
-    { name = "honcho", marker = "extra == 'dev'", specifier = ">=1.1" },
+    { name = "honcho", specifier = ">=1.1" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "ipdb", marker = "extra == 'dev'", specifier = ">=0.13" },
     { name = "ipywidgets", specifier = ">=8.1" },
