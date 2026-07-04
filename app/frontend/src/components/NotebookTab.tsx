@@ -1,5 +1,6 @@
 import { JupyterReactTheme, useJupyter } from "@datalayer/jupyter-react/core";
 import { Notebook } from "@datalayer/jupyter-react/notebook";
+import { FileBrowser } from "@datalayer/jupyter-react";
 
 const JUPYTER_URL = import.meta.env.VITE_JUPYTER_URL ?? "http://127.0.0.1:8888";
 const JUPYTER_TOKEN = import.meta.env.VITE_JUPYTER_TOKEN ?? "portfolio-dev-token";
@@ -18,13 +19,20 @@ function EmbeddedNotebook() {
   }
 
   return (
-    <Notebook
-      id="portfolio-manager-notebook"
-      path="notebooks/scratch.ipynb"
-      serviceManager={serviceManager}
-      kernel={defaultKernel}
-      height="680px"
-    />
+    <div className="scratchpad">
+      <aside className="scratchpad-files" aria-label="Local data and notebooks">
+        <FileBrowser serviceManager={serviceManager} />
+      </aside>
+      <div className="scratchpad-notebook">
+        <Notebook
+          id="portfolio-manager-notebook"
+          path="notebooks/scratch.ipynb"
+          serviceManager={serviceManager}
+          kernel={defaultKernel}
+          height="680px"
+        />
+      </div>
+    </div>
   );
 }
 

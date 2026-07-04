@@ -91,6 +91,7 @@ export default defineConfig({
   plugins: [react(), datalayerViteCompat()],
   optimizeDeps: {
     include: [
+      "@datalayer/jupyter-react",
       "@datalayer/jupyter-react/core",
       "@datalayer/jupyter-react/notebook",
       "@primer/react",
