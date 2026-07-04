@@ -11,6 +11,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 _SPEC = importlib.util.spec_from_file_location(
     "workspace", Path(__file__).parent.parent / "scripts" / "workspace.py"
 )
@@ -88,3 +90,12 @@ def test_lab_command_uses_workspace_and_token(tmp_path: Path) -> None:
     joined = " ".join(cmd)
     assert str(tmp_path / "workspace") in joined
     assert "--IdentityProvider.token=portfolio-dev-token" in joined
+
+
+def test_refuses_to_clobber_real_dir(tmp_path: Path) -> None:
+    proj = _fake_project(tmp_path)
+    ws = proj / "workspace"
+    ws.mkdir()
+    (ws / "data").mkdir()  # a real dir where a symlink should go
+    with pytest.raises(RuntimeError, match="refusing to clobber"):
+        workspace.ensure_workspace(proj)

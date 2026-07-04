@@ -33,5 +33,11 @@ def ensure_workspace(project_root: Path) -> Path:
             link.unlink()
         elif link.exists():
             raise RuntimeError(f"{link} exists and is not a symlink; refusing to clobber")
-        link.symlink_to(target, target_is_directory=True)
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except FileExistsError:
+            # Lost a concurrent create race (honcho starts both servers at once).
+            # Fine as long as the winner pointed at the same target.
+            if link.resolve() != target:
+                raise
     return workspace

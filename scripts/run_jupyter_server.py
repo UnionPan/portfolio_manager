@@ -32,6 +32,7 @@ ORIGIN_PAT = os.getenv("JUPYTER_ALLOW_ORIGIN_PAT", r"http://(localhost|127\.0\.0
 
 
 def build_command(workspace: Path) -> list[str]:
+    """Build the argv for the embedded Jupyter server, rooted at `workspace`."""
     cors_arg = (
         f"--ServerApp.allow_origin={ORIGIN}"
         if ORIGIN

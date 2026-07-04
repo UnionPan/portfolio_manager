@@ -24,10 +24,13 @@ from workspace import ensure_workspace  # sibling module in scripts/
 _PROJECT_ROOT = Path(__file__).parent.parent
 
 PORT = os.getenv("LAB_PORT", "8889")
+# Overriding LAB_TOKEN also requires setting VITE_LAB_URL so the dashboard's
+# "Open Lab" button carries the matching token.
 TOKEN = os.getenv("LAB_TOKEN", "portfolio-dev-token")
 
 
 def build_command(workspace: Path) -> list[str]:
+    """Build the argv for JupyterLab, rooted at `workspace` with a dev token."""
     return [
         sys.executable, "-m", "jupyterlab",
         "--notebook-dir", str(workspace),
