@@ -6,7 +6,7 @@ rebalance decisions are well-informed.
 
 **Docs:** [Architecture & diagram](docs/architecture.md) ·
 [Online-learning vs Markowitz backtest](docs/backtest.md) ·
-[Project write-up](docs/blog.md) — 207 tests, MIT-licensed.
+[Project write-up](docs/blog.md) — 218 tests, MIT-licensed.
 
 ## Goals
 
@@ -204,21 +204,35 @@ shrinks the sample mean toward the min-variance target; the resampled (Michaud)
 frontier averages weights across Monte-Carlo resamples for stability. Together
 they directly attack the "Markowitz over-bets on noise" failure mode.
 
-### Phase 2.5 — Paper trading engine (`core/paper.py`)
-A forward-running simulated account, distinct from the backtester:
+### Phase 2.5 — Paper trading engine ✅ (`core/paper.py`)
+A forward-running simulated account — the **safe sandbox where the portfolio
+agent's proposals can be "executed"** against fake money, while every real order
+still goes through your hands in Robinhood.
 
-- **Backtester** = historical replay ("what would this have done 2020→today").
-- **Paper engine** = runs forward in real time with fake money, marking to
-  market as new quotes arrive. Out-of-sample validation with zero risk.
+```python
+from core.paper import PaperLedger, evaluate_ledger
+from core.data import get_prices
 
-`PaperAccount` reuses the `Portfolio` schema and calls the *same*
-`evaluate_weight_schedule` cost/fill core as the backtester — the only
-difference is live quotes substituted for historical bars. It is also the
-**safe sandbox where the Phase 5 agent is allowed to "execute"**: the agent
-trades freely in paper mode (no blast radius), while every real order still
-goes through your hands in Robinhood. Pairs naturally with a scheduled task
-(mark the paper book each market close) to accumulate a real track record
-before trusting the agent with actual money.
+led = PaperLedger(initial_capital=100_000, slippage_bps=5)
+led.record("2026-01-02", {"AAPL": 0.5, "MSFT": 0.5})   # apply a rebalance
+led.record("2026-02-03", {"AAPL": 0.34, "MSFT": 0.33, "NVDA": 0.33})
+led.save("data/paper/ledger.json")
+
+prices = get_prices(led.tickers, start="2026-01-01")
+res = evaluate_ledger(led, prices)
+print(res.current_value, res.summary())
+```
+
+A `PaperLedger` persists just the starting capital, the cost model, and the
+chronological list of dated **target-weight rebalances** (JSON). Performance
+isn't stored — it's *computed* by forward-filling those targets into a daily
+schedule and replaying it through the project's single accounting core,
+`core.backtest.evaluate_weight_schedule`. So paper P&L is consistent *by
+construction* with the walk-forward backtests (same drift handling, same
+`TransactionCostModel`), pinned by a test that the dollar equity curve equals
+`initial_capital × evaluate_weight_schedule(...).wealth`. Pairs naturally with a
+scheduled task (append the agent's latest proposal, re-evaluate at the close) to
+build a real out-of-sample track record before trusting it with actual money.
 
 ### Phase 3 — Fundamentals layer ✅
 SEC XBRL companyfacts → tidy income/balance/cashflow per holding, ratios, DCF.
@@ -372,7 +386,7 @@ Or run them in separate terminals if you prefer to see each on its own:
 ```bash
 python scripts/run_api.py                        # API → http://127.0.0.1:8000  (/docs)
 python scripts/run_jupyter_server.py             # kernel → http://127.0.0.1:8888
-cd app/frontend && npm run dev                    # UI  → http://localhost:5173
+cd app/frontend && npm run dev:force              # UI  → http://localhost:5173
 ```
 
 The Vite dev server proxies `/api` to the backend, so it's one origin in the
@@ -380,7 +394,9 @@ browser — no CORS fiddling. The agent tabs need a model API key in `.env`; the
 Notebook tab needs `scripts/run_jupyter_server.py` running first. The embedded
 notebook uses the real `@datalayer/jupyter-react` v2 API (`useJupyter` +
 `Notebook`) and the Vite config includes a small compatibility shim for the
-package's `service-worker?text` import. The Jupyter server helper allows both
+package's `service-worker?text` import. The dev frontend command forces Vite to
+refresh its optimized dependency cache so those notebook shims are applied after
+package changes. The Jupyter server helper allows both
 `http://localhost:5173` and `http://127.0.0.1:5173` as dev origins, and fails
 fast if port 8888 is occupied instead of silently moving to another port.
 
@@ -452,13 +468,12 @@ edit it by hand or import from a Robinhood account statement export.
 - Phase 3 (fundamentals: XBRL statements, ratios, DCF, bank/insurer handling, earnings calendar) ✅
 - Phase 4 (research agent: tools, LiteLLM loop, prompt, 20-query evals) ✅
 - Phase 2.3 (Black-Litterman / James-Stein / resampled EF) ✅
-- Phase 2.5 (paper trading engine) — deferred
+- Phase 2.5 (paper trading engine: ledger + replay through the backtest core) ✅
 - Phase 5 (portfolio agent: optimizer/risk/BL tools, rebalance proposals) ✅
 - Phase 6 (dashboard: FastAPI backend + React/TS frontend, Jupyter link) ✅
 - Phase 7 (polish: LICENSE, architecture diagram, write-ups, gitignore audit) ✅
-- Phase 2.5 (paper trading engine) — the one remaining deferred item
 
-207 tests passing.
+All 7 roadmap phases complete. 218 tests passing.
 
 ## Publishing
 

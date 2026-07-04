@@ -76,3 +76,6 @@ data/paper/
 
 # Scoped Jupyter workspace (symlinks to data/ and notebooks/)
 workspace/
+
+# TypeScript incremental build cache
+app/frontend/tsconfig.tsbuildinfo
