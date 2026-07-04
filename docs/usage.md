@@ -42,8 +42,7 @@ call, and this is checked by the eval set (`python -m agents.evals.run_evals`).
 ## The rebalance agent
 
 Reads your `positions.csv` plus a stated objective and emits a **rebalance
-proposal** — a markdown table of weight and dollar deltas. It never places an
-order.
+proposal** — a markdown table of weight and dollar deltas for you to execute.
 
 From the **Rebalance** tab, state your objective and run it. Programmatically:
 

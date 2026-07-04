@@ -2,14 +2,13 @@
 
 **A local, agentic portfolio dashboard.** It does the analysis, the math, and the
 LLM-driven research so *you* make well-informed rebalance decisions — then execute
-them yourself. It never places an order.
+them yourself.
 
 `v0.1.0` · Python 3.11+ · 273 tests · MIT-licensed
 
-> **Safety first:** No automated trading, order placement, or money movement —
-> anywhere. The agents write *rebalance proposals*; you execute trades in your own
-> brokerage. The optional Robinhood integration is **read-only by contract**
-> (enforced by a test).
+Scope note: there's no trading code path — agents write rebalance *proposals*,
+and execution happens in your own brokerage. The optional Robinhood integration
+is read-only (enforced by a test).
 
 ## Live demo
 
@@ -100,7 +99,8 @@ Capabilities (which keys unlock which features):
   `compute_var()` is unit-tested. Agents amplify whatever's under them.
 - **The agent never invents numbers.** Every numeric claim cites a tool call —
   a hard contract enforced in prompts and checked in evals.
-- **No automated trading. No order placement. No money movement.**
+- **Proposals, not orders.** There is no order or money-movement code path;
+  the broker wrapper is read-only, enforced by a test.
 
 ## Repository layout
 

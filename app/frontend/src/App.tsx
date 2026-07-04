@@ -52,7 +52,7 @@ export default function App() {
               Portfolio Manager
               {DEMO_MODE && <span className="demo-badge">STATIC DEMO · SYNTHETIC DATA</span>}
             </h1>
-            <div className="sub">an analytical broadsheet — analysis &amp; rebalance proposals, never trades</div>
+            <div className="sub">an analytical broadsheet — research &amp; rebalance proposals</div>
           </div>
         </div>
         <hr className="masthead-rule" />
