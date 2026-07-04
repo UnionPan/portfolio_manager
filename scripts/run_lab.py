@@ -24,9 +24,13 @@ from workspace import ensure_workspace  # sibling module in scripts/
 _PROJECT_ROOT = Path(__file__).parent.parent
 
 PORT = os.getenv("LAB_PORT", "8889")
-# Overriding LAB_TOKEN also requires setting VITE_LAB_URL so the dashboard's
-# "Open Lab" button / embedded console carry the matching token.
-TOKEN = os.getenv("LAB_TOKEN", "portfolio-dev-token")
+# Auth is DISABLED by default (empty token). The dashboard embeds Lab in a
+# cross-origin iframe, and browsers block the third-party auth cookie Lab would
+# set from a `?token=` login — so a token just yields a login prompt inside the
+# frame. Lab is bound to 127.0.0.1 (local only), so this matches the prior
+# hardcoded-token's real security (none). Set LAB_TOKEN to re-enable auth; then
+# also set VITE_LAB_URL so the console/Open-Lab URLs carry the matching token.
+TOKEN = os.getenv("LAB_TOKEN", "")
 # Origins allowed to embed Lab in an <iframe> (the Vite dev dashboard). The
 # dashboard's console tab frames Lab, so its origin must be a CSP frame-ancestor.
 FRAME_ANCESTORS = os.getenv(
@@ -35,11 +39,12 @@ FRAME_ANCESTORS = os.getenv(
 
 
 def build_command(workspace: Path) -> list[str]:
-    """Build the argv for JupyterLab, rooted at `workspace` with a dev token.
+    """Build the argv for JupyterLab, rooted at `workspace`.
 
-    Sets a `frame-ancestors` CSP so the dashboard can embed Lab in an iframe, and
-    relaxes XSRF because browsers block the third-party cookies Lab's XSRF check
-    would otherwise need inside a cross-origin frame. Localhost dev only.
+    Sets a `frame-ancestors` CSP so the dashboard can embed Lab in an iframe,
+    relaxes XSRF, and (by default) disables token auth — all because a
+    cross-origin iframe cannot carry Lab's auth/XSRF cookies over http.
+    Localhost dev only.
     """
     csp = f"frame-ancestors 'self' {FRAME_ANCESTORS}"
     tornado_settings = '{"headers": {"Content-Security-Policy": "' + csp + '"}}'
@@ -57,7 +62,9 @@ def build_command(workspace: Path) -> list[str]:
 
 def main() -> None:
     workspace = ensure_workspace(_PROJECT_ROOT)
-    print(f"Launching JupyterLab on http://127.0.0.1:{PORT}/lab?token={TOKEN} (root: {workspace})")
+    url = f"http://127.0.0.1:{PORT}/lab" + (f"?token={TOKEN}" if TOKEN else "")
+    auth = "token auth ON" if TOKEN else "auth DISABLED (localhost only)"
+    print(f"Launching JupyterLab on {url} ({auth}, root: {workspace})")
     subprocess.run(build_command(workspace), check=True, cwd=_PROJECT_ROOT)
 
 

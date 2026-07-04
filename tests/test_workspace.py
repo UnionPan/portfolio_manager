@@ -80,16 +80,16 @@ def test_jupyter_server_command_uses_workspace_root(tmp_path: Path) -> None:
     assert "server" in cmd  # still launches `jupyter server`
 
 
-def test_lab_command_uses_workspace_and_token(tmp_path: Path) -> None:
+def test_lab_command_uses_workspace_and_disables_auth(tmp_path: Path) -> None:
     spec = importlib.util.spec_from_file_location(
         "run_lab", Path(__file__).parent.parent / "scripts" / "run_lab.py"
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     cmd = mod.build_command(tmp_path / "workspace")
-    joined = " ".join(cmd)
-    assert str(tmp_path / "workspace") in joined
-    assert "--IdentityProvider.token=portfolio-dev-token" in joined
+    assert str(tmp_path / "workspace") in " ".join(cmd)
+    # Auth is disabled by default (empty token) so the cross-origin iframe works.
+    assert "--IdentityProvider.token=" in cmd
 
 
 def test_refuses_to_clobber_real_dir(tmp_path: Path) -> None:

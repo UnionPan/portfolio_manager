@@ -14,8 +14,7 @@ const SECTIONS: { id: Section; label: string }[] = [
   { id: "rebalance", label: "Rebalance" },
 ];
 
-const LAB_URL =
-  import.meta.env.VITE_LAB_URL ?? "http://127.0.0.1:8889/lab?token=portfolio-dev-token";
+const LAB_URL = import.meta.env.VITE_LAB_URL ?? "http://127.0.0.1:8889/lab";
 
 function readConsoleOpen(): boolean {
   if (typeof window === "undefined") return false;

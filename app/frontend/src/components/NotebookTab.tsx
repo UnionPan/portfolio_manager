@@ -3,8 +3,9 @@
 // workspace — file browser, runnable notebooks, editors, terminals, and file
 // management — instead of a single scratch notebook. The same URL backs the
 // header's "Open Lab" pop-out button.
-const LAB_URL =
-  import.meta.env.VITE_LAB_URL ?? "http://127.0.0.1:8889/lab?token=portfolio-dev-token";
+// No token by default: the local Lab runs with auth disabled (see run_lab.py)
+// because a cross-origin iframe can't carry Lab's auth cookie over http.
+const LAB_URL = import.meta.env.VITE_LAB_URL ?? "http://127.0.0.1:8889/lab";
 
 export default function NotebookTab() {
   return (
