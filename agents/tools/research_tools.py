@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from agents.tools.base import Tool, Toolbox
-from core import data, fundamentals
+from core import data, fundamentals, signals
 
 # Trading days per year, for annualizing daily vol.
 _TRADING_DAYS = 252
@@ -90,7 +90,10 @@ def get_fundamentals(ticker: str) -> dict[str, Any]:
     fund = fundamentals.get_fundamentals(ticker)
     latest = fund.latest()
     if not latest:
-        return {"ticker": ticker, "error": f"no XBRL fundamentals for {ticker} (ETF/foreign filer?)"}
+        return {
+            "ticker": ticker,
+            "error": f"no XBRL fundamentals for {ticker} (ETF/foreign filer?)",
+        }
 
     price = None
     try:
@@ -145,9 +148,90 @@ def read_filing(
 ) -> dict[str, Any]:
     """Plain-text excerpt of the latest 10-K / 10-Q / 8-K. If `keyword` is
     given, the excerpt is centered on the first match."""
-    return data.get_filing_text(
-        ticker, form=form, keyword=keyword, max_chars=int(max_chars)
-    )
+    return data.get_filing_text(ticker, form=form, keyword=keyword, max_chars=int(max_chars))
+
+
+def get_market_signals(
+    ticker: str,
+    lookback_days: int = 400,
+    benchmark: str = "SPY",
+) -> dict[str, Any]:
+    """Technical/market-signal snapshot for one ticker (trend, momentum, RSI,
+    MACD, Bollinger %B, realized vol, distance from high, drawdown, beta)."""
+    ticker = ticker.upper().strip()
+    benchmark = benchmark.upper().strip() if benchmark else ""
+    end_s = date.today().isoformat()
+    start_s = (date.today() - timedelta(days=int(lookback_days))).isoformat()
+    want = [ticker] + ([benchmark] if benchmark and benchmark != ticker else [])
+    px = data.get_prices(want, start=start_s, end=end_s)
+    if ticker not in px.columns or px[ticker].dropna().empty:
+        return {"ticker": ticker, "error": f"no price data for {ticker} in {start_s}..{end_s}"}
+
+    market = None
+    if benchmark and benchmark in px.columns and not px[benchmark].dropna().empty:
+        market = px[benchmark].rename(benchmark)
+    snap = signals.compute_signals(px[ticker].rename(ticker), market=market)
+    out = snap.to_dict()
+    out["benchmark"] = benchmark if market is not None else None
+    out["n_obs"] = int(px[ticker].dropna().shape[0])
+    return out
+
+
+# The default macro dashboard (FRED aliases from core.data.MACRO_SERIES): policy
+# rate, the Treasury curve, equity vol, credit, inflation, jobs, and the dollar.
+_MACRO_DASHBOARD = [
+    "fed_funds",
+    "ust_3m",
+    "ust_2y",
+    "ust_10y",
+    "yield_curve_10y_2y",
+    "vix",
+    "credit_spread",
+    "cpi",
+    "core_cpi",
+    "unemployment",
+    "dxy",
+]
+
+
+def _summarize_macro_series(s: pd.Series) -> dict[str, Any]:
+    """Latest level, as-of date, 1-month change, and window change for one
+    FRED series (uses each series' own native observations, ignoring NaN gaps
+    from the daily outer-join)."""
+    s = s.dropna()
+    if s.empty:
+        return {"error": "no data"}
+    latest = float(s.iloc[-1])
+    latest_date = s.index[-1]
+    one_m_ago = s.asof(latest_date - pd.Timedelta(days=30))
+    return {
+        "latest": _round(latest),
+        "as_of": latest_date.date().isoformat(),
+        "change_1m": _round(latest - one_m_ago) if pd.notna(one_m_ago) else None,
+        "change_period": _round(latest - float(s.iloc[0])),
+    }
+
+
+def get_macro(lookback_days: int = 365, series: list[str] | None = None) -> dict[str, Any]:
+    """Macro dashboard snapshot from FRED. Defaults to the curated set in
+    `_MACRO_DASHBOARD`; pass `series` (FRED IDs or aliases) to override."""
+    keys = list(series) if series else list(_MACRO_DASHBOARD)
+    end_s = date.today().isoformat()
+    start_s = (date.today() - timedelta(days=int(lookback_days))).isoformat()
+    try:
+        df = data.get_fred_multi(keys, start=start_s, end=end_s)
+    except Exception as exc:  # FRED key missing / network / bad series id
+        return {
+            "error": f"{type(exc).__name__}: {exc}",
+            "hint": "set FRED_API_KEY in .env, or check the series ids",
+        }
+    if df.empty:
+        return {"error": "no macro data returned", "requested": keys}
+    return {
+        "as_of": end_s,
+        "window_days": int(lookback_days),
+        "series": {col: _summarize_macro_series(df[col]) for col in df.columns},
+    }
 
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
@@ -181,7 +265,10 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
                 "description": "Calendar days back from today (default 30). Ignored if start given.",
             },
             "start": {"type": "string", "description": "ISO date YYYY-MM-DD (optional)."},
-            "end": {"type": "string", "description": "ISO date YYYY-MM-DD (optional, default today)."},
+            "end": {
+                "type": "string",
+                "description": "ISO date YYYY-MM-DD (optional, default today).",
+            },
         },
         "required": ["ticker"],
     },
@@ -215,6 +302,38 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
         },
         "required": ["ticker"],
     },
+    "get_market_signals": {
+        "type": "object",
+        "properties": {
+            "ticker": _TICKER,
+            "lookback_days": {
+                "type": "integer",
+                "description": "Calendar days of history to pull (default 400; "
+                "~300 trading days are needed for the 200-day SMA).",
+            },
+            "benchmark": {
+                "type": "string",
+                "description": "Benchmark ticker for beta (default SPY; pass '' to skip beta).",
+            },
+        },
+        "required": ["ticker"],
+    },
+    "get_macro": {
+        "type": "object",
+        "properties": {
+            "lookback_days": {
+                "type": "integer",
+                "description": "Calendar days of macro history (default 365).",
+            },
+            "series": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "FRED series ids or aliases (e.g. ust_10y, vix, cpi, "
+                "credit_spread). Omit for the default dashboard.",
+            },
+        },
+        "required": [],
+    },
     "write_memo_to_file": {
         "type": "object",
         "properties": {
@@ -233,6 +352,13 @@ _DESCRIPTIONS = {
     "get_news": "Recent news headlines with summaries and per-ticker sentiment scores.",
     "read_filing": "Plain-text excerpt of the most recent 10-K, 10-Q, or 8-K, "
     "optionally centered on a keyword.",
+    "get_market_signals": "Technical signal snapshot for one ticker: trend "
+    "(SMA 50/200, golden cross), momentum (1/3/6/12-month returns), RSI, MACD "
+    "histogram, Bollinger %B, realized volatility, distance from the 52-week high, "
+    "max drawdown, and beta vs a benchmark.",
+    "get_macro": "Macro dashboard from FRED: policy rate, Treasury yields and the "
+    "10y-2y curve, VIX, high-yield credit spread, CPI/core CPI, unemployment, and "
+    "the dollar — each with latest level, as-of date, 1-month change, and window change.",
     "write_memo_to_file": "Save the finished research memo as markdown. Call this "
     "LAST, once, with the complete memo.",
 }
@@ -246,6 +372,8 @@ def build_research_toolbox(memo_dir: str | Path) -> Toolbox:
         "get_fundamentals": get_fundamentals,
         "get_news": get_news,
         "read_filing": read_filing,
+        "get_market_signals": get_market_signals,
+        "get_macro": get_macro,
         "write_memo_to_file": _make_write_memo(memo_dir),
     }
     tools = [

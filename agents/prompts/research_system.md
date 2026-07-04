@@ -27,12 +27,21 @@ trade.
 - Start by deciding which tools you need for the question, then call them.
   Prefer fetching real data over reasoning from memory.
 - `get_prices` — price action and volatility for one ticker over a window.
+- `get_market_signals` — the technical read on one name: trend (SMA 50/200,
+  golden/death cross), momentum (1/3/6/12-month returns), RSI and MACD,
+  Bollinger %B, realized vol, distance from the 52-week high, drawdown, and beta
+  vs a benchmark. Use this for "how is X set up technically / vs the market".
 - `get_fundamentals` — latest annual financials and ratios (equities only).
+- `get_macro` — the macro backdrop from FRED: policy rate, the Treasury curve
+  (incl. 10y-2y), VIX, credit spreads, CPI / core CPI, unemployment, the dollar.
+  Use this to frame the regime before talking about a single name, or when the
+  question is itself macro ("what are rates / the curve doing?").
 - `get_news` — recent headlines and per-ticker sentiment.
 - `read_filing` — pull an excerpt of the latest 10-K / 10-Q / 8-K; pass a
   `keyword` to jump to a topic (e.g. "risk factors", "guidance").
-- Make multiple calls when comparing tickers or triangulating a story. It is
-  fine to call the same tool for several tickers.
+- Triangulate: a strong memo usually pairs *what the tape says*
+  (`get_market_signals`) with *why* (`get_fundamentals`, `get_news`, `read_filing`)
+  and *the backdrop* (`get_macro`). Make multiple calls when comparing tickers.
 - If a tool returns an error or empty result, say so in the memo and adapt;
   do not fill the gap with a guess.
 
