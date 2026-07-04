@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { api } from "./api";
+import { api, DEMO_MODE } from "./api";
 import AgentTab from "./components/AgentTab";
 import ConsoleDrawer from "./components/ConsoleDrawer";
 import Overview from "./components/Overview";
@@ -48,7 +48,10 @@ export default function App() {
       <header className="app-header">
         <div className="masthead-top">
           <div>
-            <h1>Portfolio Manager</h1>
+            <h1>
+              Portfolio Manager
+              {DEMO_MODE && <span className="demo-badge">STATIC DEMO · SYNTHETIC DATA</span>}
+            </h1>
             <div className="sub">an analytical broadsheet — analysis &amp; rebalance proposals, never trades</div>
           </div>
         </div>
@@ -67,16 +70,20 @@ export default function App() {
           </button>
         ))}
         <div className="spacer" />
-        <a className="external" href={LAB_URL} target="_blank" rel="noreferrer">
-          Open Lab
-        </a>
-        <button
-          className={`console-toggle ${consoleOpen ? "on" : ""}`}
-          onClick={toggleConsole}
-          title="Toggle the Python console (live kernel in your venv)"
-        >
-          {consoleOpen ? "▼ Console" : "▲ Console"}
-        </button>
+        {!DEMO_MODE && (
+          <>
+            <a className="external" href={LAB_URL} target="_blank" rel="noreferrer">
+              Open Lab
+            </a>
+            <button
+              className={`console-toggle ${consoleOpen ? "on" : ""}`}
+              onClick={toggleConsole}
+              title="Toggle the Python console (live kernel in your venv)"
+            >
+              {consoleOpen ? "▼ Console" : "▲ Console"}
+            </button>
+          </>
+        )}
       </nav>
 
       {section === "overview" && <Overview />}

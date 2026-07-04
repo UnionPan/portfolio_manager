@@ -1,4 +1,5 @@
 // Thin typed client over the dashboard API. Vite proxies /api → FastAPI in dev.
+// With VITE_DEMO=1 (static demo build) every call resolves to bundled fixtures.
 
 import type {
   AgentResult,
@@ -8,6 +9,24 @@ import type {
   Holdings,
   RiskSummary,
 } from "./types";
+import {
+  demoFrontier,
+  demoHoldings,
+  demoMemo,
+  demoMemos,
+  demoProposal,
+  demoProposals,
+  demoRebalanceResult,
+  demoResearchResult,
+  demoRisk,
+} from "./demo/fixtures";
+
+export const DEMO_MODE = import.meta.env.VITE_DEMO === "1";
+
+/** Resolve fixture data with a short delay so loading states still render. */
+function demo<T>(data: T): Promise<T> {
+  return new Promise((resolve) => setTimeout(() => resolve(data), 150));
+}
 
 async function getJSON<T>(path: string): Promise<T> {
   const res = await fetch(path);
@@ -32,13 +51,21 @@ async function postJSON<T>(path: string, body: unknown): Promise<T> {
 }
 
 export const api = {
-  holdings: () => getJSON<Holdings>("/api/holdings"),
-  risk: (lookbackDays = 365) => getJSON<RiskSummary>(`/api/risk?lookback_days=${lookbackDays}`),
-  frontier: (nPoints = 20) => getJSON<Frontier>(`/api/frontier?n_points=${nPoints}`),
-  memos: () => getJSON<FileMeta[]>("/api/memos"),
-  memo: (name: string) => getJSON<FileContent>(`/api/memos/${encodeURIComponent(name)}`),
-  proposals: () => getJSON<FileMeta[]>("/api/proposals"),
-  proposal: (name: string) => getJSON<FileContent>(`/api/proposals/${encodeURIComponent(name)}`),
-  research: (query: string) => postJSON<AgentResult>("/api/research", { query }),
-  rebalance: (query: string) => postJSON<AgentResult>("/api/rebalance", { query }),
+  holdings: () => (DEMO_MODE ? demo(demoHoldings) : getJSON<Holdings>("/api/holdings")),
+  risk: (lookbackDays = 365) =>
+    DEMO_MODE ? demo(demoRisk) : getJSON<RiskSummary>(`/api/risk?lookback_days=${lookbackDays}`),
+  frontier: (nPoints = 20) =>
+    DEMO_MODE ? demo(demoFrontier) : getJSON<Frontier>(`/api/frontier?n_points=${nPoints}`),
+  memos: () => (DEMO_MODE ? demo(demoMemos) : getJSON<FileMeta[]>("/api/memos")),
+  memo: (name: string) =>
+    DEMO_MODE ? demo(demoMemo(name)) : getJSON<FileContent>(`/api/memos/${encodeURIComponent(name)}`),
+  proposals: () => (DEMO_MODE ? demo(demoProposals) : getJSON<FileMeta[]>("/api/proposals")),
+  proposal: (name: string) =>
+    DEMO_MODE
+      ? demo(demoProposal(name))
+      : getJSON<FileContent>(`/api/proposals/${encodeURIComponent(name)}`),
+  research: (query: string) =>
+    DEMO_MODE ? demo(demoResearchResult) : postJSON<AgentResult>("/api/research", { query }),
+  rebalance: (query: string) =>
+    DEMO_MODE ? demo(demoRebalanceResult) : postJSON<AgentResult>("/api/rebalance", { query }),
 };

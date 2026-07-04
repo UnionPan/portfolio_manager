@@ -11,6 +11,18 @@ them yourself. It never places an order.
 > brokerage. The optional Robinhood integration is **read-only by contract**
 > (enforced by a test).
 
+## Live demo
+
+A static snapshot of the dashboard is deployed to GitHub Pages:
+**https://unionpan.github.io/portfolio_manager/**
+
+It's the real frontend built with `VITE_DEMO=1` — every number is a bundled
+synthetic fixture, not a live portfolio. The agents and the embedded JupyterLab
+only run locally, so in the demo the *Run agent* buttons are disabled (sample
+memo and proposal included) and the console shows a placeholder. Deploys happen
+automatically via [`.github/workflows/pages.yml`](.github/workflows/pages.yml)
+on pushes to `master` that touch `app/frontend/`.
+
 ## What it is
 
 A single-user tool you install and run on your own machine. You bring your own

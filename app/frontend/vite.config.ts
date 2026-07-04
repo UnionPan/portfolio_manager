@@ -87,7 +87,9 @@ function datalayerEsbuildCompat(): EsbuildPlugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  // The GitHub Pages demo is served from a repo subpath, so use relative URLs.
+  base: mode === "demo" ? "./" : "/",
   plugins: [react(), datalayerViteCompat()],
   optimizeDeps: {
     include: [
@@ -117,4 +119,4 @@ export default defineConfig({
       "/api": { target: API_TARGET, changeOrigin: true },
     },
   },
-});
+}));

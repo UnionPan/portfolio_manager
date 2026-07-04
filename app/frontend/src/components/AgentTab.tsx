@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { DEMO_MODE } from "../api";
 import type { AgentResult, FileContent, FileMeta } from "../types";
 import MarkdownViewer from "./MarkdownViewer";
 
@@ -64,10 +65,18 @@ export default function AgentTab({ title, placeholder, emptyHint, list, read, ru
           onChange={(e) => setQuery(e.target.value)}
         />
         <div className="row" style={{ marginTop: 10, alignItems: "center" }}>
-          <button className="primary" onClick={submit} disabled={running || !query.trim()}>
+          <button
+            className="primary"
+            onClick={submit}
+            disabled={DEMO_MODE || running || !query.trim()}
+          >
             {running ? "Running…" : "Run agent"}
           </button>
-          <span className="muted">Generates a file below. The agent never trades.</span>
+          <span className="muted">
+            {DEMO_MODE
+              ? "Demo mode: agents run locally against live data — the sample below shows what a run produces."
+              : "Generates a file below. The agent never trades."}
+          </span>
         </div>
         {error && <p className="error">{error}</p>}
       </div>
