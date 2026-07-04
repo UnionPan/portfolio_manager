@@ -69,16 +69,14 @@ changes. The near-term focus is deepening the two agents; details and design in
 
 ### Non-goals
 
-Decided against, not merely deferred. This stays a local, geek-ish power tool:
-
-- **A packaged desktop app** (Electron/Tauri bundle, .dmg/.exe). The browser at
+- A packaged desktop app (Electron/Tauri bundle, .dmg/.exe). The browser at
   `localhost` is the UI; `portfolio-manager start` is the launcher.
-- **A hosted service or any cloud component.** No accounts, no telemetry, no
+- A hosted service or any cloud component — no accounts, no telemetry, no
   server of ours holding anyone's keys or positions.
-- **Broker OAuth / "connect your brokerage" flows** via aggregators (Plaid,
-  SnapTrade, …). They require a hosted token service and a vendor relationship —
+- Broker OAuth / "connect your brokerage" flows via aggregators (Plaid,
+  SnapTrade, …). Those need a hosted token service and a vendor relationship —
   a different product with different security obligations. Holdings arrive by
-  CSV or the read-only Robinhood pull, and that's intentional.
+  CSV or the read-only Robinhood pull.
 
 Nothing here changes the core contract: **no automated trading, no order
 placement, no money movement** without a deliberate, documented decision.
