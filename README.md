@@ -38,6 +38,22 @@ API keys and holdings; it gives you:
 - A **dashboard** — FastAPI backend + React/TypeScript frontend with holdings,
   risk, the efficient frontier, the agents, and an embedded JupyterLab workspace.
 
+## What it isn't
+
+This is deliberately geek software — a power tool for people comfortable with a
+terminal, not a consumer app. By design:
+
+- **No hosted service, no accounts, no cloud.** Everything runs on your machine;
+  your keys and holdings never leave it. The browser at `localhost` *is* the UI —
+  there's no packaged desktop app and none is planned.
+- **No "log in with your broker" button.** Broker OAuth via aggregators
+  (Plaid/SnapTrade-style) requires a hosted backend and a business relationship;
+  that's a different product. Here you bring holdings via CSV or the optional
+  read-only Robinhood pull.
+- **Configuration is files.** `.env` for keys, `positions.csv` for holdings,
+  markdown for agent output. If you'd rather edit a file than click a settings
+  wizard, you're the intended user.
+
 ## Quickstart
 
 ```bash
