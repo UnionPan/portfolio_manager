@@ -60,7 +60,7 @@ dev = [
     "mypy>=1.10",
     "pre-commit>=3.7",
     "ipdb>=0.13",
-    "honcho>=1.1",              # `honcho start` runs the Procfile (api + jupyter + web)
+    "honcho>=1.1",              # `honcho start` runs the Procfile (api + jupyter + lab + web)
 ]
 
 [build-system]
@@ -87,7 +87,8 @@ ignore = ["E501"]  # let the formatter handle line length
 "core/optimizer.py" = ["RUF002", "RUF003"]  # μ, Σ, φ, → in math docstrings
 "core/fundamentals.py" = ["N806", "RUF002"]
 "core/backtest.py" = ["N806", "RUF002"]  # W, R, T matrices; × in docstrings
-"core/online.py" = ["N806", "RUF002"]    # T, B, log_S; × in docstrings
+"core/online.py" = ["N803", "N806", "RUF002"]  # A matrix, PAMR's C; T, B, log_S; × in docstrings
+"core/signals.py" = ["RUF002"]  # −, ≤, ≈, α, σ in indicator docstrings
 "tests/test_black_litterman.py" = ["N806"]  # P, Q pick-matrix names
 "tests/test_online.py" = ["RUF002"]         # × in explanatory docstrings
 "tests/test_fundamentals.py" = ["N812"]  # `import fundamentals as F` convention

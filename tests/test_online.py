@@ -188,3 +188,146 @@ def test_log_growth_rate_consistent(two_asset: pd.DataFrame) -> None:
     res = online.run_uniform_crp(two_asset)
     expected = np.log(res.terminal_wealth) / len(res.wealth)
     assert res.log_growth_rate == pytest.approx(expected)
+
+
+# ====================================================================== #
+# Canonical OLPS family: ONS, PAMR, OLMAR, Anticor
+# ====================================================================== #
+
+
+@pytest.fixture
+def trending() -> pd.DataFrame:
+    """A deterministic market where asset WIN compounds up and LOSE bleeds down
+    every period. The hindsight-best CRP is all-WIN, so any 'follow-the-winner'
+    algorithm (ONS, Universal) should tilt toward WIN over time."""
+    n = 120
+    win = np.full(n, 0.02)  # +2% every period
+    lose = np.full(n, -0.01)  # -1% every period
+    return pd.DataFrame(
+        {"WIN": win, "LOSE": lose},
+        index=pd.date_range("2024-01-02", periods=n, freq="B"),
+    )
+
+
+def _assert_valid_schedule(res: online.OnlineResult, returns: pd.DataFrame) -> None:
+    """Every algorithm must emit a valid simplex schedule and positive wealth."""
+    w = res.weights
+    assert w.shape == returns.shape
+    assert (w.index == returns.index).all()
+    assert (w.values >= -1e-9).all(), "weights must be non-negative"
+    assert np.allclose(w.sum(axis=1).values, 1.0, atol=1e-6), "rows must sum to 1"
+    assert res.terminal_wealth > 0
+    assert len(res.wealth) == len(returns)
+
+
+def _first_weight_uniform(res: online.OnlineResult) -> None:
+    n = res.weights.shape[1]
+    assert np.allclose(res.weights.iloc[0].values, 1.0 / n)
+
+
+# ---- shared validity across all new runners ---- #
+
+
+@pytest.mark.parametrize(
+    "runner",
+    [online.run_ons, online.run_pamr, online.run_olmar, online.run_anticor],
+)
+def test_new_runners_emit_valid_simplex(runner, two_asset: pd.DataFrame) -> None:
+    res = runner(two_asset)
+    _assert_valid_schedule(res, two_asset)
+    _first_weight_uniform(res)
+
+
+# ---- ONS (Online Newton Step) ---- #
+
+
+def test_ons_tilts_toward_winner(trending: pd.DataFrame) -> None:
+    res = online.run_ons(trending)
+    # By the end it should overweight the asset that compounded up.
+    assert res.weights.iloc[-1]["WIN"] > res.weights.iloc[-1]["LOSE"]
+    assert res.weights.iloc[-1]["WIN"] > 0.5
+
+
+def test_ons_beats_uniform_on_trend(trending: pd.DataFrame) -> None:
+    ons = online.run_ons(trending)
+    uni = online.run_uniform_crp(trending)
+    assert ons.terminal_wealth > uni.terminal_wealth
+
+
+def test_ons_eta_blends_toward_uniform(trending: pd.DataFrame) -> None:
+    # eta=1 forces pure uniform mixing every step.
+    res = online.run_ons(trending, eta=1.0)
+    n = res.weights.shape[1]
+    assert np.allclose(res.weights.values, 1.0 / n)
+
+
+# ---- PAMR (Passive-Aggressive Mean Reversion) ---- #
+
+
+def test_pamr_harvests_mean_reversion(volatile_pair: pd.DataFrame) -> None:
+    # On Cover's alternating market, buying the recent loser should beat 1/n.
+    pamr = online.run_pamr(volatile_pair)
+    uni = online.run_uniform_crp(volatile_pair)
+    assert pamr.terminal_wealth > uni.terminal_wealth
+
+
+def test_pamr_no_update_when_within_threshold(two_asset: pd.DataFrame) -> None:
+    # With a huge epsilon the hinge loss is never active → weights never move.
+    res = online.run_pamr(two_asset, eps=10.0)
+    n = res.weights.shape[1]
+    assert np.allclose(res.weights.values, 1.0 / n)
+
+
+# ---- OLMAR (On-Line Moving Average Reversion) ---- #
+
+
+def test_olmar_harvests_mean_reversion(volatile_pair: pd.DataFrame) -> None:
+    olmar = online.run_olmar(volatile_pair, window=3)
+    uni = online.run_uniform_crp(volatile_pair)
+    assert olmar.terminal_wealth > uni.terminal_wealth
+
+
+def test_olmar_window_validation(two_asset: pd.DataFrame) -> None:
+    with pytest.raises(ValueError, match="window"):
+        online.run_olmar(two_asset, window=1)
+
+
+# ---- Anticor ---- #
+
+
+def test_anticor_uniform_during_warmup(two_asset: pd.DataFrame) -> None:
+    # Anticor needs 2*window observations before it can act; until then it
+    # holds the uniform portfolio.
+    window = 20
+    res = online.run_anticor(two_asset, window=window)
+    n = res.weights.shape[1]
+    warmup = res.weights.iloc[: 2 * window]
+    assert np.allclose(warmup.values, 1.0 / n)
+
+
+def test_anticor_acts_after_warmup(two_asset: pd.DataFrame) -> None:
+    res = online.run_anticor(two_asset, window=10)
+    # After warmup at least some weights must depart from uniform.
+    n = res.weights.shape[1]
+    assert not np.allclose(res.weights.iloc[-1].values, 1.0 / n)
+
+
+# ---- Registry + comparison ---- #
+
+
+def test_run_all_covers_registry(two_asset: pd.DataFrame) -> None:
+    results = online.run_all(two_asset)
+    assert set(results) == set(online.ONLINE_STRATEGIES)
+    # BCRP is hindsight-only and must not be a tradeable registry entry.
+    assert "best_crp" not in online.ONLINE_STRATEGIES
+    for res in results.values():
+        _assert_valid_schedule(res, two_asset)
+
+
+def test_summarize_strategies_sorted_leaderboard(two_asset: pd.DataFrame) -> None:
+    results = online.run_all(two_asset)
+    board = online.summarize_strategies(results)
+    assert list(board.columns) == ["terminal_wealth", "log_growth_rate"]
+    assert set(board.index) == set(results)
+    # Sorted by terminal wealth, descending.
+    assert board["terminal_wealth"].is_monotonic_decreasing
