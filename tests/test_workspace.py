@@ -99,3 +99,17 @@ def test_refuses_to_clobber_real_dir(tmp_path: Path) -> None:
     (ws / "data").mkdir()  # a real dir where a symlink should go
     with pytest.raises(RuntimeError, match="refusing to clobber"):
         workspace.ensure_workspace(proj)
+
+
+def test_lab_command_allows_dashboard_to_iframe(tmp_path: Path) -> None:
+    # The console embeds Lab in an iframe, so Lab must permit framing from the
+    # dashboard origin (CSP frame-ancestors) and relax XSRF for the frame.
+    spec = importlib.util.spec_from_file_location(
+        "run_lab", Path(__file__).parent.parent / "scripts" / "run_lab.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    joined = " ".join(mod.build_command(tmp_path / "workspace"))
+    assert "frame-ancestors" in joined
+    assert "http://localhost:5173" in joined
+    assert "--ServerApp.disable_check_xsrf=True" in joined
