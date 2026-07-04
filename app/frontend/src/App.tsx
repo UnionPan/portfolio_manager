@@ -1,51 +1,86 @@
-import { lazy, Suspense, useState } from "react";
+import { useState } from "react";
 
 import { api } from "./api";
 import AgentTab from "./components/AgentTab";
-import ErrorBoundary from "./components/ErrorBoundary";
-import Frontier from "./components/Frontier";
-import Holdings from "./components/Holdings";
-import Risk from "./components/Risk";
+import ConsoleDrawer from "./components/ConsoleDrawer";
+import Overview from "./components/Overview";
+import Tape from "./components/Tape";
 
-const NotebookTab = lazy(() => import("./components/NotebookTab"));
+type Section = "overview" | "research" | "rebalance";
 
-type Tab = "holdings" | "risk" | "frontier" | "research" | "rebalance" | "notebook";
-
-const TABS: { id: Tab; label: string }[] = [
-  { id: "holdings", label: "Holdings" },
-  { id: "risk", label: "Risk" },
-  { id: "frontier", label: "Frontier" },
+const SECTIONS: { id: Section; label: string }[] = [
+  { id: "overview", label: "Overview" },
   { id: "research", label: "Research" },
   { id: "rebalance", label: "Rebalance" },
-  { id: "notebook", label: "Notebook" },
 ];
 
+const LAB_URL = import.meta.env.VITE_LAB_URL ?? "http://127.0.0.1:8889";
+
+function readConsoleOpen(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem("console.open") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
-  const [tab, setTab] = useState<Tab>("holdings");
+  const [section, setSection] = useState<Section>("overview");
+  const [consoleOpen, setConsoleOpen] = useState<boolean>(readConsoleOpen);
+  // Keep the NotebookTab mounted once it's been opened so its kernel persists
+  // across toggle off/on. Hidden via CSS when collapsed.
+  const [consoleMounted, setConsoleMounted] = useState<boolean>(consoleOpen);
+
+  const toggleConsole = () => {
+    const next = !consoleOpen;
+    setConsoleOpen(next);
+    if (next) setConsoleMounted(true);
+    try {
+      window.localStorage.setItem("console.open", next ? "1" : "0");
+    } catch {
+      /* private mode */
+    }
+  };
 
   return (
     <div className="app">
       <header className="app-header">
-        <h1>Portfolio Manager</h1>
-        <span className="sub">analysis &amp; rebalance proposals — never trades</span>
+        <div className="masthead-top">
+          <div>
+            <h1>Portfolio Manager</h1>
+            <div className="sub">an analytical broadsheet — analysis &amp; rebalance proposals, never trades</div>
+          </div>
+        </div>
+        <hr className="masthead-rule" />
+        <Tape />
       </header>
 
       <nav className="tabs">
-        {TABS.map((t) => (
+        {SECTIONS.map((s) => (
           <button
-            key={t.id}
-            className={tab === t.id ? "active" : ""}
-            onClick={() => setTab(t.id)}
+            key={s.id}
+            className={section === s.id ? "active" : ""}
+            onClick={() => setSection(s.id)}
           >
-            {t.label}
+            {s.label}
           </button>
         ))}
+        <div className="spacer" />
+        <a className="external" href={LAB_URL} target="_blank" rel="noreferrer">
+          Open Lab
+        </a>
+        <button
+          className={`console-toggle ${consoleOpen ? "on" : ""}`}
+          onClick={toggleConsole}
+          title="Toggle the Python console (live kernel in your venv)"
+        >
+          {consoleOpen ? "▼ Console" : "▲ Console"}
+        </button>
       </nav>
 
-      {tab === "holdings" && <Holdings />}
-      {tab === "risk" && <Risk />}
-      {tab === "frontier" && <Frontier />}
-      {tab === "research" && (
+      {section === "overview" && <Overview />}
+      {section === "research" && (
         <AgentTab
           title="Research agent"
           placeholder="e.g. What's going on with NVDA this week?"
@@ -55,7 +90,7 @@ export default function App() {
           run={api.research}
         />
       )}
-      {tab === "rebalance" && (
+      {section === "rebalance" && (
         <AgentTab
           title="Portfolio agent"
           placeholder="e.g. Rebalance me to max Sharpe, long-only, cap any name at 25%."
@@ -65,23 +100,10 @@ export default function App() {
           run={api.rebalance}
         />
       )}
-      {tab === "notebook" && (
-        <ErrorBoundary
-          fallback={(msg) => (
-            <div className="panel">
-              <p className="error">Notebook failed to load: {msg}</p>
-              <p className="muted">
-                Make sure the Jupyter backend is running with{" "}
-                <code>python scripts/run_jupyter_server.py</code>.
-              </p>
-            </div>
-          )}
-        >
-          <Suspense fallback={<div className="spinner">Loading notebook…</div>}>
-            <NotebookTab />
-          </Suspense>
-        </ErrorBoundary>
-      )}
+
+      <ConsoleDrawer open={consoleOpen} mounted={consoleMounted} onClose={toggleConsole} />
+      {/* Keep content scrollable behind the fixed drawer when it's open. */}
+      <div style={{ height: consoleOpen ? "62vh" : 0 }} aria-hidden />
     </div>
   );
 }
