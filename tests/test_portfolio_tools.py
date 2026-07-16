@@ -142,3 +142,69 @@ def test_compute_efficient_frontier(toolbox) -> None:
     assert out["n_points"] == 4
     assert len(out["frontier"]) == 4
     assert all("achieved_vol_pct" in p for p in out["frontier"])
+
+
+@pytest.fixture
+def short_history_market(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A book where one holding is a 10-day-old IPO and one has no data at all.
+
+    Without column filtering, the row-wise dropna() alignment reduces the
+    common sample to zero rows and the covariance estimator blows up.
+    """
+    rng = np.random.default_rng(11)
+    idx = pd.date_range("2025-05-01", periods=260, freq="B")
+    cols = ["AAPL", "MSFT", "NVDA", "SPY"]
+    prices = pd.DataFrame(
+        100 * np.cumprod(1 + rng.normal(0.0006, 0.012, (260, 4)), axis=0),
+        index=idx, columns=cols,
+    )
+    prices["NEWIPO"] = np.nan
+    prices.loc[prices.index[-11:], "NEWIPO"] = 100 * np.cumprod(
+        1 + rng.normal(0.0, 0.02, 11)
+    )
+    prices["NODATA"] = np.nan
+    rets = prices.pct_change(fill_method=None).iloc[1:]
+
+    def fake_get_prices(t, *a, **k):
+        cols = [t] if isinstance(t, str) else list(t)
+        return prices[[c for c in cols if c in prices.columns]]
+
+    def fake_get_returns(t, *a, **k):
+        cols = [t] if isinstance(t, str) else list(t)
+        return rets[[c for c in cols if c in rets.columns]]
+
+    monkeypatch.setattr(pt.data, "get_prices", fake_get_prices)
+    monkeypatch.setattr(pt.data, "get_returns", fake_get_returns)
+
+    port = Portfolio(
+        positions=[
+            Position("AAPL", 100, 150.0),
+            Position("MSFT", 50, 300.0),
+            Position("NVDA", 30, 400.0),
+            Position("NEWIPO", 10, 100.0),
+            Position("NODATA", 19, 15.0),
+        ],
+        cash=5000.0,
+        as_of=dt.date(2026, 5, 1),
+    )
+    monkeypatch.setattr(Portfolio, "from_csv", classmethod(lambda cls, p: port))
+
+
+@pytest.fixture
+def short_history_toolbox(tmp_path: Path, short_history_market: None):
+    return pt.build_portfolio_toolbox("ignored.csv", tmp_path)
+
+
+def test_frontier_survives_short_history_holdings(short_history_toolbox) -> None:
+    out = _call(short_history_toolbox, "compute_efficient_frontier", {"n_points": 4})
+    assert "error" not in out
+    assert len(out["frontier"]) == 4
+    tickers_in_weights = set(out["frontier"][0]["weights"])
+    assert tickers_in_weights == {"AAPL", "MSFT", "NVDA"}
+    assert set(out["excluded_tickers"]) == {"NEWIPO", "NODATA"}
+
+
+def test_risk_summary_survives_short_history_holdings(short_history_toolbox) -> None:
+    out = _call(short_history_toolbox, "risk_summary", {"lookback_days": 365})
+    assert "error" not in out
+    assert out["n_obs"] > 100

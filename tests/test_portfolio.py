@@ -19,9 +19,29 @@ def test_position_normalizes_ticker() -> None:
     assert p.ticker == "AAPL"
 
 
-def test_position_rejects_nonpositive_shares() -> None:
+def test_position_rejects_zero_shares() -> None:
     with pytest.raises(ValueError):
         Position(ticker="AAPL", shares=0, cost_basis=150.0)
+
+
+def test_position_allows_short() -> None:
+    # Brokers report shorts as negative share counts (cost basis may be 0).
+    p = Position(ticker="AAPL", shares=-5.0, cost_basis=0.0)
+    assert p.shares == -5.0
+
+
+def test_weights_with_short_position() -> None:
+    portfolio = Portfolio(
+        positions=[
+            Position("VTI", 20, 200.0),
+            Position("AAPL", -5, 0.0),
+        ],
+        cash=1000.0,
+    )
+    prices = {"VTI": 250.0, "AAPL": 200.0}  # MV = 5000 - 1000 + 1000 = 5000
+    w = portfolio.weights(prices)
+    assert w.sum() == pytest.approx(1.0)
+    assert w["AAPL"] == pytest.approx(-1000 / 5000)
 
 
 def test_book_value() -> None:

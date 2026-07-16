@@ -57,10 +57,18 @@ def _snapshot(positions_path: Path) -> dict[str, Any]:
     last = px.ffill().iloc[-1]
     prices = {t: float(last[t]) for t in tickers if t in last.index and pd.notna(last[t])}
     missing = [t for t in tickers if t not in prices]
-    weights_all = port.weights(prices)
-    market_value = port.market_value(prices)
+    # Positions without a quote can't be valued; weights/MV cover the priced
+    # subset and `missing` is surfaced to callers.
+    priced = Portfolio(
+        positions=[p for p in port.positions if p.ticker in prices],
+        cash=port.cash,
+        as_of=port.as_of,
+    ) if missing else port
+    weights_all = priced.weights(prices)
+    market_value = priced.market_value(prices)
     return {
         "portfolio": port,
+        "priced": priced,
         "prices": prices,
         "weights_all": weights_all,
         "market_value": market_value,
@@ -75,9 +83,17 @@ def _equity_weights(weights_all: pd.Series) -> pd.Series:
     return eq / total if total != 0 else eq
 
 
+# A holding must cover at least this fraction of the lookback window to enter
+# return-based analytics; below that (recent IPO, stale listing) it would wipe
+# out the whole aligned sample via dropna().
+_MIN_OBS_FRACTION = 0.5
+
+
 def _equity_returns(tickers: list[str], lookback_days: int) -> pd.DataFrame:
     rets = data.get_returns(tickers, start=_start_for(lookback_days))
-    return rets[[t for t in tickers if t in rets.columns]].dropna()
+    rets = rets[[t for t in tickers if t in rets.columns]]
+    min_obs = int(len(rets) * _MIN_OBS_FRACTION)
+    return rets.loc[:, rets.notna().sum() >= min_obs].dropna()
 
 
 def _constraints(long_only: bool, max_weight: float | None) -> Constraints:
@@ -118,7 +134,8 @@ def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
         """Current holdings, weights (incl. CASH), and market value."""
         snap = _snapshot(positions_path)
         port: Portfolio = snap["portfolio"]
-        pnl = port.unrealized_pnl(snap["prices"]) if snap["prices"] else pd.Series(dtype=float)
+        priced: Portfolio = snap["priced"]
+        pnl = priced.unrealized_pnl(snap["prices"]) if snap["prices"] else pd.Series(dtype=float)
         return {
             "as_of": str(port.as_of),
             "market_value": _round(snap["market_value"], 2),
@@ -160,8 +177,10 @@ def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
         snap = _snapshot(positions_path)
         eq_w = _equity_weights(snap["weights_all"])
         rets = _equity_returns(list(eq_w.index), lookback_days)
-        if rets.shape[1] < 2:
-            return {"error": "need >=2 priced holdings to build a frontier"}
+        excluded = sorted(set(snap["missing"]) | (set(eq_w.index) - set(rets.columns)))
+        if rets.empty or rets.shape[1] < 2:
+            return {"error": "need >=2 holdings with usable return history to build a frontier",
+                    "excluded_tickers": excluded}
         opt = PortfolioOptimizer(rets, cov_estimator="ledoit_wolf")
         fr = opt.efficient_frontier(n_points=n_points, constraints=_constraints(long_only, max_weight))
         points = [
@@ -173,7 +192,8 @@ def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
             }
             for _, row in fr.iterrows()
         ]
-        return {"lookback_days": lookback_days, "n_points": len(points), "frontier": points}
+        return {"lookback_days": lookback_days, "n_points": len(points),
+                "frontier": points, "excluded_tickers": excluded}
 
     def optimize_portfolio(
         objective: str = "max_sharpe", target: float | None = None,
@@ -185,8 +205,8 @@ def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
         snap = _snapshot(positions_path)
         eq_w = _equity_weights(snap["weights_all"])
         rets = _equity_returns(list(eq_w.index), lookback_days)
-        if rets.shape[1] < 2:
-            return {"error": "need >=2 priced holdings to optimize"}
+        if rets.empty or rets.shape[1] < 2:
+            return {"error": "need >=2 holdings with usable return history to optimize"}
         opt = PortfolioOptimizer(rets, cov_estimator="ledoit_wolf")
         w = _optimize_weights(opt, objective, target, _constraints(long_only, max_weight), rf)
         ann_ret = float(opt.mu @ w)
@@ -212,8 +232,8 @@ def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
         snap = _snapshot(positions_path)
         eq_w = _equity_weights(snap["weights_all"])
         rets = _equity_returns(list(eq_w.index), lookback_days)
-        if rets.shape[1] < 2:
-            return {"error": "need >=2 priced holdings to rebalance"}
+        if rets.empty or rets.shape[1] < 2:
+            return {"error": "need >=2 holdings with usable return history to rebalance"}
         opt = PortfolioOptimizer(rets, cov_estimator="ledoit_wolf")
         target_w = _optimize_weights(opt, objective, target, _constraints(long_only, max_weight), rf)
 

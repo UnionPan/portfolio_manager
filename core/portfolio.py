@@ -24,6 +24,8 @@ class Position:
         Equity / ETF ticker as it appears in your broker. Normalized to upper.
     shares : float
         Share count. Fractional shares allowed (Robinhood supports them).
+        Negative means a short position — brokers report shorts as negative
+        quantities, and the CSV mirrors broker truth. Zero is rejected.
     cost_basis : float
         Average cost per share, in account currency (USD).
     acquired : date | None
@@ -39,8 +41,8 @@ class Position:
     def __post_init__(self) -> None:
         # frozen dataclass: bypass via object.__setattr__
         object.__setattr__(self, "ticker", self.ticker.strip().upper())
-        if self.shares <= 0:
-            raise ValueError(f"shares must be positive, got {self.shares}")
+        if self.shares == 0:
+            raise ValueError(f"shares must be non-zero, got {self.shares}")
         if self.cost_basis < 0:
             raise ValueError(f"cost_basis must be non-negative, got {self.cost_basis}")
 
