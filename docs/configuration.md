@@ -52,6 +52,21 @@ Used only to populate `data/positions/positions.csv`. See below.
 | `RH_MFA_TOTP_SEED` | optional base32 TOTP seed for zero-prompt refreshes |
 | `RH_PICKLE_LABEL` | optional label to keep separate cached sessions |
 
+### Cloud data lake — optional
+
+Only needed if you deploy the market-data pipeline ([data-pipeline.md](data-pipeline.md)).
+`core.store` normally reads these from the deployed stack's outputs, so all of them are optional.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `AWS_PROFILE` | your default profile | which AWS credentials `core.store` uses |
+| `PM_LAKE_BUCKET` | stack output | S3 bucket of the lake |
+| `PM_LAKE_DATABASE` | `pm_lake` | Glue database Athena queries |
+| `PM_LAKE_WORKGROUP` | `pm` | Athena workgroup (1 GB scan cap) |
+| `PM_LAKE_DIR` | `data/lake` | local Parquet mirror for DuckDB |
+
+The pipeline's own secrets (the Robinhood session and the FRED key) live in SSM Parameter Store, not in `.env`: see `scripts/pipeline_setup.py`.
+
 ### Runtime ports — optional
 
 | Variable | Default | Process |

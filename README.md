@@ -90,6 +90,7 @@ Capabilities (which keys unlock which features):
 | [Agents](docs/agents.md) | agent design + the roadmap for improving them |
 | [Roadmap & build log](docs/roadmap.md) | how it was built, and what's next |
 | [Backtest write-up](docs/backtest.md) | online-learning vs Markowitz methodology |
+| [Market-data pipeline](docs/data-pipeline.md) | the AWS data lake: 1-minute bars, quotes, FRED vintages; deploy, costs, querying |
 | [CHANGELOG](CHANGELOG.md) | released changes (SemVer) |
 | [Contributing](CONTRIBUTING.md) | conventions, gates, and the hard contract |
 
@@ -109,9 +110,10 @@ core/      pure-Python quant library (data, risk, optimizer, online, backtest, .
 agents/    LLM tool-use agents (research, portfolio) + tools + evals
 app/       dashboard: backend/ (FastAPI) + frontend/ (Vite + React + TS)
 pm/        installable-app layer: config + the portfolio-manager CLI
-scripts/   process launchers + one-shot CLIs (e.g. refresh_positions)
+pipeline/  AWS data pipeline (CDK stack + Lambda collectors + universe.csv)
+scripts/   process launchers + one-shot CLIs (e.g. refresh_positions, pipeline_setup)
 docs/      guides, roadmap, architecture, write-ups
-tests/     pytest (273 tests)
+tests/     pytest (330 tests)
 ```
 
 ## Robinhood (optional, read-only)

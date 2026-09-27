@@ -1,0 +1,143 @@
+# Market-data pipeline
+
+A small serverless pipeline in AWS collects market data for a fixed universe every trading day and stores it as Parquet in S3.
+You query it from notebooks with SQL, either remotely on Athena or locally with DuckDB over a synced mirror.
+It costs well under a dollar a month.
+
+```
+EventBridge Scheduler (America/New_York)
+  08:00 daily          token_keeper    renew the Robinhood session if < 2 days left; check yesterday landed
+  every 5 min, RTH     collect_quotes  bid/ask/last for the universe
+  16:30 weekdays       end_of_day      1-minute bars (stocks, ETFs, VIX/SPX/NDX); merge quotes; universe
+  18:00 weekdays       macro           FRED series with every vintage
+          |
+          v
+S3  s3://pm-data-<account>-<region>/          Glue catalog pm_lake (partition projection)
+      bars_1m/dt=YYYY-MM-DD/bars.parquet   <-  Athena workgroup pm (1 GB scan cap per query)
+      quotes/dt=YYYY-MM-DD/quotes.parquet
+      macro_daily/<SERIES>.parquet
+      universe/universe.parquet
+          |
+          v
+Laptop: core/store.py   store.sql(...) -> Athena      store.sync() + store.duck() -> DuckDB
+```
+
+Failures and the budget notify one SNS topic whose only subscriber is the email address in `pipeline/cdk.json` (`alert_email`).
+
+## Where things live
+
+| Path | What |
+|---|---|
+| `pipeline/universe.csv` | The collection universe: symbol, name, asset class, sector, and why it is included. |
+| `pipeline/pm_pipeline/` | The Lambda code (Robinhood client, collectors, FRED, lake layout, handlers). Standard library plus pyarrow and boto3. |
+| `pipeline/data_stack.py`, `pipeline/app.py` | The CDK stack. |
+| `scripts/pipeline_setup.py` | Stores the Robinhood session and FRED key in SSM Parameter Store. |
+| `core/store.py` | Reading the lake from notebooks. |
+| `core/volatility.py` | Realized variance from minute bars, and the HAR-RV dataset. |
+| `notebooks/06_data_lake.ipynb` | Tutorial. |
+
+## Data
+
+All timestamps are UTC with millisecond precision.
+`dt` is the US/Eastern trading date.
+
+**`bars_1m`**: one row per symbol per minute of the regular session (09:30 to 16:00 ET).
+Prices are raw, as traded that day (not split-adjusted), and `ts` is the start of the bar.
+Minutes without a trade have no row, so thinly traded names have fewer than 390 bars a day.
+Indexes (VIX, SPX, NDX) are included with `asset_class = 'index'` and `volume = 0`.
+Robinhood keeps about one month of minute history, so the first deploy backfills that month.
+
+**`quotes`**: bid, ask and last trade for every stock and ETF, every 5 minutes during the regular session.
+Snapshot files are merged into one file per day at 16:30.
+There is no history to download later: a missed snapshot is gone.
+
+**`macro_daily`**: FRED observations with every vintage.
+`realtime_start` and `realtime_end` bound the days each value was the published one, so `store.macro(as_of=...)` returns only what was known on that date.
+Series are listed in `pipeline/pm_pipeline/fred.py`.
+
+**`universe`**: the latest copy of `universe.csv`.
+
+## Costs
+
+| Item | Monthly |
+|---|---|
+| Lambda (about 2,000 short runs) | free tier |
+| EventBridge Scheduler | free tier |
+| S3 storage (about 0.5 GB per year of minute bars) and requests | a few cents |
+| Athena ($5 per TB scanned, 10 MB minimum per query) | a few cents |
+| CloudWatch alarms (4) and logs (30-day retention) | about $0.40 |
+| SSM Parameter Store (standard tier) | free |
+
+There is no NAT gateway, VPC, database server or public IP.
+A budget of $10 a month filters on the `project=portfolio-manager` cost-allocation tag and alerts at $5 spent, $10 spent, and a forecast above $10.
+AWS only allows activating a cost-allocation tag after it has seen the tag on a bill, up to a day after the first deploy; a daily schedule keeps re-activating it, so the budget starts counting on its own.
+
+## Deploy
+
+One-time, from the repository root:
+
+```bash
+uv sync --extra dev --extra pipeline            # CDK libraries, boto3, moto
+aws login                                       # or any credentials for the target account
+cd pipeline
+npx aws-cdk@2 bootstrap                         # once per account/region
+npx aws-cdk@2 deploy
+cd ..
+python scripts/pipeline_setup.py set-fred-key   # FRED_API_KEY from .env
+python scripts/pipeline_setup.py login          # browser login to Robinhood
+python scripts/pipeline_setup.py status
+```
+
+AWS then emails the alert address a subscription confirmation.
+Click the link in it, or no alert will ever arrive.
+
+Backfill the month Robinhood still has, then pull FRED:
+
+```bash
+aws lambda invoke --function-name pm-end-of-day --cli-binary-format raw-in-base64-out \
+  --payload '{"backfill_days": 25}' /dev/stdout
+aws lambda invoke --function-name pm-macro /dev/stdout
+```
+
+To change the universe, edit `pipeline/universe.csv` and run `npx aws-cdk@2 deploy` again.
+Add names freely; avoid deleting ones you have collected, so their history keeps no gaps.
+
+## Operations
+
+**The token keeper alerts that the Robinhood session is gone.**
+Run `python scripts/pipeline_setup.py login` and approve in the browser.
+Robinhood rotates the refresh token on every renewal, so only the token keeper renews it, and it saves the new token before using it.
+
+**A job failed.**
+Logs are in CloudWatch under `/aws/lambda/pm-<job>`.
+Every job is idempotent: re-invoke it, for example `{"dates": ["2026-09-25"]}` for `pm-end-of-day`.
+
+**Checking a job without writing data.**
+`pm-collect-quotes` accepts `{"force": true, "dry_run": true}`.
+
+**Tearing it down.**
+`npx aws-cdk@2 destroy` removes everything except the S3 bucket, which is retained so the data survives.
+Delete the two SSM parameters (`/pm/robinhood/oauth`, `/pm/fred/api_key`) by hand.
+
+## Reading the data
+
+```python
+from core import store, volatility
+
+store.sync()                                     # incremental mirror into data/lake/
+bars = store.bars(["AMD", "NVDA"], start="2026-09-01")
+rv = volatility.realized_variance(bars)          # one row per symbol-day
+ds = volatility.har_dataset(rv, horizon=3)       # HAR features + 3-day forward variance
+
+store.sql("""
+    SELECT dt, symbol, max(high) - min(low) AS range
+    FROM bars_1m WHERE dt >= DATE '2026-09-01' AND symbol IN ('AMD', 'NVDA')
+    GROUP BY 1, 2 ORDER BY 1, 2
+""")
+```
+
+Always filter `bars_1m` and `quotes` on `dt` in Athena: it limits both the partitions listed and the bytes billed.
+`store.sql` results carry `df.attrs["athena"]` with MB scanned and cost.
+
+`core.store` finds the bucket, database and workgroup from the deployed stack's outputs.
+Set `PM_LAKE_BUCKET`, `PM_LAKE_DATABASE` and `PM_LAKE_WORKGROUP` in `.env` to skip that lookup, and `AWS_PROFILE` to use a non-default profile.
