@@ -1,0 +1,11 @@
+{
+  "app": "../.venv/bin/python app.py",
+  "watch": {
+    "exclude": ["cdk.out", "**/__pycache__"]
+  },
+  "context": {
+    "alert_email": "yp1170@nyu.edu",
+    "@aws-cdk/aws-lambda:recognizeLayerVersion": true,
+    "@aws-cdk/core:target-partitions": ["aws"]
+  }
+}

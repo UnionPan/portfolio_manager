@@ -1,0 +1,133 @@
+"""The S3 data lake: table layout, Parquet schemas, and read/write helpers.
+
+Layout (one bucket):
+
+    bars_1m/dt=YYYY-MM-DD/bars.parquet        1-minute bars, regular session
+    quotes/dt=YYYY-MM-DD/HHMM.parquet         bid/ask snapshots, merged nightly
+    quotes/dt=YYYY-MM-DD/quotes.parquet         into one file per day
+    macro_daily/<SERIES_ID>.parquet           FRED series with every vintage
+    universe/universe.parquet                 the collection list
+
+`dt` is the US/Eastern trading date. Timestamps are UTC, millisecond precision
+(what Athena reads natively). Writes of a whole partition overwrite it, so every
+job is safe to re-run.
+"""
+
+from __future__ import annotations
+
+import io
+from datetime import date
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+BARS = "bars_1m"
+QUOTES = "quotes"
+MACRO = "macro_daily"
+UNIVERSE = "universe"
+QUOTES_DAILY_FILE = "quotes.parquet"
+
+TS = pa.timestamp("ms", tz="UTC")
+
+BARS_SCHEMA = pa.schema([
+    ("symbol", pa.string()),
+    ("ts", TS),                  # bar start
+    ("open", pa.float64()),
+    ("high", pa.float64()),
+    ("low", pa.float64()),
+    ("close", pa.float64()),
+    ("volume", pa.int64()),      # 0 for indexes
+    ("session", pa.string()),
+    ("asset_class", pa.string()),
+    ("source", pa.string()),
+    ("ingested_at", TS),
+])
+
+QUOTES_SCHEMA = pa.schema([
+    ("snapshot_ts", TS),         # when the collector ran (minute resolution)
+    ("symbol", pa.string()),
+    ("bid", pa.float64()),
+    ("ask", pa.float64()),
+    ("last_trade_price", pa.float64()),
+    ("last_trade_ts", TS),
+    ("bid_ts", TS),
+    ("ask_ts", TS),
+    ("previous_close", pa.float64()),
+    ("previous_close_date", pa.date32()),
+    ("state", pa.string()),
+    ("source", pa.string()),
+])
+
+MACRO_SCHEMA = pa.schema([
+    ("series_id", pa.string()),
+    ("date", pa.date32()),            # observation date
+    ("value", pa.float64()),          # null where FRED reports "."
+    ("realtime_start", pa.date32()),  # first day this value was published
+    ("realtime_end", pa.date32()),    # last day it was the current value
+    ("ingested_at", TS),
+])
+
+UNIVERSE_SCHEMA = pa.schema([
+    ("symbol", pa.string()),
+    ("name", pa.string()),
+    ("asset_class", pa.string()),
+    ("sector", pa.string()),
+    ("reason", pa.string()),
+    ("snapshot_date", pa.date32()),
+])
+
+SCHEMAS = {BARS: BARS_SCHEMA, QUOTES: QUOTES_SCHEMA, MACRO: MACRO_SCHEMA, UNIVERSE: UNIVERSE_SCHEMA}
+
+
+def partition_prefix(table: str, day: date) -> str:
+    return f"{table}/dt={day.isoformat()}/"
+
+
+def to_table(rows: list[dict[str, Any]], schema: pa.Schema) -> pa.Table:
+    return pa.Table.from_pylist(rows, schema=schema)
+
+
+class Lake:
+    """Parquet objects in one S3 bucket."""
+
+    def __init__(self, bucket: str, s3_client: Any) -> None:
+        self.bucket = bucket
+        self.s3 = s3_client
+
+    def put(self, key: str, table: pa.Table) -> int:
+        buf = io.BytesIO()
+        # snappy: the AWS SDK for pandas layer's pyarrow is built without zstd
+        pq.write_table(table, buf, compression="snappy")
+        body = buf.getvalue()
+        self.s3.put_object(Bucket=self.bucket, Key=key, Body=body)
+        return len(body)
+
+    def get(self, key: str) -> pa.Table:
+        body = self.s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+        return pq.read_table(io.BytesIO(body))
+
+    def keys(self, prefix: str) -> list[str]:
+        out: list[str] = []
+        for page in self.s3.get_paginator("list_objects_v2").paginate(
+            Bucket=self.bucket, Prefix=prefix
+        ):
+            out.extend(o["Key"] for o in page.get("Contents", []))
+        return sorted(out)
+
+    def delete(self, keys: list[str]) -> None:
+        for i in range(0, len(keys), 1000):
+            self.s3.delete_objects(
+                Bucket=self.bucket,
+                Delete={"Objects": [{"Key": k} for k in keys[i:i + 1000]], "Quiet": True},
+            )
+
+    def partitions(self, table: str) -> list[date]:
+        """Dates with at least one object under `table/dt=...`."""
+        days: set[date] = set()
+        for page in self.s3.get_paginator("list_objects_v2").paginate(
+            Bucket=self.bucket, Prefix=f"{table}/dt=", Delimiter="/"
+        ):
+            for p in page.get("CommonPrefixes", []):
+                days.add(date.fromisoformat(p["Prefix"].rstrip("/").split("dt=")[1]))
+        return sorted(days)

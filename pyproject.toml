@@ -27,6 +27,7 @@ dependencies = [
     # --- Storage / caching ---
     "pyarrow>=16.0",            # parquet
     "duckdb>=1.0",              # ad hoc analytics over parquet
+    "boto3[crt]>=1.34",         # cloud data lake: S3 mirror + Athena (core/store.py); crt = `aws login` profiles
     # --- Broker (unofficial, READ-ONLY usage) ---
     "robin-stocks>=3.0",        # Robinhood — wrapped read-only in core/broker.py
     "pyotp>=2.9",               # TOTP for Robinhood MFA (optional path)
@@ -54,8 +55,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# AWS CDK app that deploys the data pipeline (pipeline/). Deploy with the CDK CLI:
+#   npx aws-cdk@2 deploy --app ".venv/bin/python pipeline/app.py"
+pipeline = [
+    "aws-cdk-lib>=2.200",
+    "constructs>=10.0",
+]
 dev = [
     "pytest>=8.2",
+    "moto[s3,ssm]>=5.0",        # offline AWS for pipeline + store tests
     "pytest-cov>=5.0",
     "ruff>=0.4",
     "mypy>=1.10",

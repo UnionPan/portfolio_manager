@@ -1,0 +1,115 @@
+"""CDK assertions on the data-pipeline stack: cost guards and alert routing."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+cdk = pytest.importorskip("aws_cdk")
+from aws_cdk.assertions import Match, Template  # noqa: E402
+
+PIPELINE = Path(__file__).resolve().parent.parent / "pipeline"
+sys.path.insert(0, str(PIPELINE))
+from data_stack import DataPipelineStack  # noqa: E402
+
+EMAIL = json.loads((PIPELINE / "cdk.json").read_text())["context"]["alert_email"]
+
+
+@pytest.fixture(scope="module")
+def template() -> Template:
+    app = cdk.App()
+    stack = DataPipelineStack(app, "Test", alert_email=EMAIL,
+                              env=cdk.Environment(account="123456789012", region="us-east-1"))
+    return Template.from_stack(stack)
+
+
+def test_alert_email_is_the_configured_address() -> None:
+    assert EMAIL == "yp1170@nyu.edu"
+
+
+def test_alerts_go_to_exactly_one_email(template: Template) -> None:
+    subs = template.find_resources("AWS::SNS::Subscription")
+    assert len(subs) == 1
+    (sub,) = subs.values()
+    assert sub["Properties"]["Protocol"] == "email"
+    assert sub["Properties"]["Endpoint"] == EMAIL
+    template.resource_count_is("AWS::SNS::Topic", 1)
+
+
+def test_every_alarm_and_budget_notifies_only_the_topic(template: Template) -> None:
+    topic_id = next(iter(template.find_resources("AWS::SNS::Topic")))
+    for alarm in template.find_resources("AWS::CloudWatch::Alarm").values():
+        assert alarm["Properties"]["AlarmActions"] == [{"Ref": topic_id}]
+        assert "OKActions" not in alarm["Properties"]
+    (budget,) = template.find_resources("AWS::Budgets::Budget").values()
+    for n in budget["Properties"]["NotificationsWithSubscribers"]:
+        assert n["Subscribers"] == [{"SubscriptionType": "SNS", "Address": {"Ref": topic_id}}]
+
+
+def test_budget_is_scoped_to_project_tag(template: Template) -> None:
+    template.has_resource_properties("AWS::Budgets::Budget", {"Budget": Match.object_like({
+        "BudgetLimit": {"Amount": 10, "Unit": "USD"},
+        "CostFilters": {"TagKeyValue": ["user:project$portfolio-manager"]},
+    })})
+
+
+def test_no_always_on_infrastructure(template: Template) -> None:
+    resources = {r["Type"] for r in template.to_json()["Resources"].values()}
+    for costly in ("AWS::EC2::NatGateway", "AWS::EC2::Instance", "AWS::EC2::VPC",
+                   "AWS::EC2::EIP", "AWS::RDS::DBInstance", "AWS::ECS::Service"):
+        assert costly not in resources
+
+
+def test_bucket_is_private_encrypted_and_retained(template: Template) -> None:
+    template.has_resource("AWS::S3::Bucket", {
+        "DeletionPolicy": "Retain",
+        "Properties": Match.object_like({
+            "PublicAccessBlockConfiguration": {
+                "BlockPublicAcls": True, "BlockPublicPolicy": True,
+                "IgnorePublicAcls": True, "RestrictPublicBuckets": True},
+            "BucketEncryption": Match.any_value(),
+            "VersioningConfiguration": {"Status": "Enabled"},
+        }),
+    })
+
+
+def test_athena_scan_cap(template: Template) -> None:
+    template.has_resource_properties("AWS::Athena::WorkGroup", {
+        "Name": "pm",
+        "WorkGroupConfiguration": Match.object_like({
+            "BytesScannedCutoffPerQuery": 1024 ** 3,
+            "EnforceWorkGroupConfiguration": True,
+        }),
+    })
+
+
+def test_schedules_run_in_new_york_time(template: Template) -> None:
+    schedules = template.find_resources("AWS::Scheduler::Schedule")
+    by_name = {s["Properties"]["Name"]: s["Properties"] for s in schedules.values()}
+    assert set(by_name) == {"pm-token-keeper", "pm-collect-quotes", "pm-end-of-day",
+                            "pm-macro", "pm-cost-tag"}
+    for props in by_name.values():
+        assert props["ScheduleExpressionTimezone"] == "America/New_York"
+    assert by_name["pm-collect-quotes"]["ScheduleExpression"] == "cron(0/5 9-16 ? * MON-FRI *)"
+    assert by_name["pm-end-of-day"]["ScheduleExpression"] == "cron(30 16 ? * MON-FRI *)"
+
+
+def test_lambdas_are_arm64_python313(template: Template) -> None:
+    fns = template.find_resources("AWS::Lambda::Function")
+    assert len(fns) == 4
+    for fn in fns.values():
+        assert fn["Properties"]["Runtime"] == "python3.13"
+        assert fn["Properties"]["Architectures"] == ["arm64"]
+
+
+def test_only_token_keeper_can_write_the_session(template: Template) -> None:
+    writers = []
+    for pid, pol in template.find_resources("AWS::IAM::Policy").items():
+        for stmt in pol["Properties"]["PolicyDocument"]["Statement"]:
+            actions = stmt["Action"] if isinstance(stmt["Action"], list) else [stmt["Action"]]
+            if "ssm:PutParameter" in actions:
+                writers.append(pid)
+    assert len(writers) == 1 and "tokenkeeper" in writers[0].lower()

@@ -7,6 +7,7 @@
 # --- Cached / generated data ---
 data/raw/
 data/cache/
+data/lake/
 memos/*.md
 !memos/_template.md
 proposals/*.md
@@ -79,3 +80,7 @@ workspace/
 
 # TypeScript incremental build cache
 app/frontend/tsconfig.tsbuildinfo
+
+# --- AWS CDK (pipeline/) ---
+pipeline/cdk.out/
+cdk.context.json

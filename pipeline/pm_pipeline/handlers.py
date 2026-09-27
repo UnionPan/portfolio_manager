@@ -1,0 +1,271 @@
+"""Lambda entry points. One job each, all idempotent.
+
+    token_keeper   daily 08:00 ET   renew the Robinhood session if < N days left,
+                                     then check yesterday's data actually landed
+    collect_quotes every 5 min RTH  bid/ask/last snapshot for the universe
+    end_of_day     16:30 ET         1-minute bars (stocks, ETFs, indexes), merge
+                                     the day's quote snapshots, universe snapshot
+    macro          18:00 ET         FRED series with all vintages
+
+Events are optional overrides, handy for backfills and tests:
+    end_of_day      {"dates": ["2026-09-24"]} or {"backfill_days": 25}
+    collect_quotes  {"force": true, "dry_run": true, "prefix": "_test/quotes"}
+    token_keeper    {"force_refresh": true}
+    macro           {"series": ["VIXCLS"]}
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from functools import lru_cache
+from typing import Any
+
+import pyarrow as pa
+
+from pm_pipeline import collectors, fred, lake
+from pm_pipeline.market import is_regular_session, now_et, parse_ts, weekdays_back
+from pm_pipeline.robinhood import McpClient, RobinhoodAuthError, TokenStore, refresh
+from pm_pipeline.universe import Instrument, index_symbols, load_universe, tradable_symbols
+
+log = logging.getLogger()
+log.setLevel(logging.INFO)
+
+
+class DataFreshnessError(RuntimeError):
+    """Yesterday's data did not land: raised so the failure alarm fires."""
+
+
+@dataclass
+class Deps:
+    lake: lake.Lake
+    tokens: TokenStore
+    mcp_factory: Callable[[str], Any]
+    fred_key: Callable[[], str]
+    universe: list[Instrument]
+    clock: Callable[[], datetime]
+    refresh_below_s: float
+    refresh_fn: Callable = refresh
+
+
+@lru_cache(maxsize=1)
+def _default_deps() -> Deps:
+    import boto3
+
+    ssm = boto3.client("ssm")
+    fred_param = os.environ["FRED_KEY_PARAMETER"]
+    return Deps(
+        lake=lake.Lake(os.environ["DATA_BUCKET"], boto3.client("s3")),
+        tokens=TokenStore(os.environ["TOKEN_PARAMETER"], ssm),
+        mcp_factory=lambda token: McpClient(token),
+        fred_key=lambda: ssm.get_parameter(Name=fred_param, WithDecryption=True)[
+            "Parameter"]["Value"],
+        universe=load_universe(),
+        clock=lambda: datetime.now(UTC),
+        refresh_below_s=float(os.environ.get("REFRESH_BELOW_DAYS", "2")) * 86400,
+    )
+
+
+# Tests replace this with a factory returning fakes.
+deps_factory: Callable[[], Deps] = _default_deps
+
+
+def _client(d: Deps) -> Any:
+    state = d.tokens.load()
+    if state.seconds_left(d.clock().timestamp()) <= 0:
+        raise RobinhoodAuthError(
+            "Robinhood access token expired: the token keeper has not renewed it. "
+            "Run scripts/pipeline_setup.py login."
+        )
+    client = d.mcp_factory(state.access_token)
+    client.initialize()
+    return client
+
+
+# ---------------------------------------------------------------------- #
+# token_keeper
+# ---------------------------------------------------------------------- #
+
+
+def token_keeper(event: dict | None, context: Any = None) -> dict[str, Any]:
+    event = event or {}
+    d = deps_factory()
+    now = d.clock()
+    state = d.tokens.load()
+    before_s = state.seconds_left(now.timestamp())
+    refreshed = False
+    if event.get("force_refresh") or before_s < d.refresh_below_s:
+        state = d.refresh_fn(state)
+        d.tokens.save(state)  # save first: the old refresh token is now dead
+        refreshed = True
+    client = d.mcp_factory(state.access_token)
+    client.initialize()
+    spy = client.call_tool("get_equity_quotes", {"symbols": ["SPY"]})
+    # The ET date of SPY's last regular-session trade is the latest completed
+    # session (quote.previous_close_date lags one session on weekends).
+    last_trade = parse_ts(spy["data"]["results"][0]["quote"]["venue_last_trade_time"])
+    last_session = now_et(last_trade).date()
+    if last_session == now_et(now).date() and is_regular_session(now):
+        last_session = max(d for d in weekdays_back(last_session, 2) if d < last_session)
+
+    problems = _freshness_problems(d.lake, last_session)
+    result = {
+        "refreshed": refreshed,
+        "days_left_before": round(before_s / 86400, 2),
+        "days_left": round(state.seconds_left(now.timestamp()) / 86400, 2),
+        "last_session": last_session.isoformat(),
+        "freshness_problems": problems,
+    }
+    log.info("token_keeper %s", result)
+    if problems:
+        raise DataFreshnessError("; ".join(problems))
+    return result
+
+
+def _freshness_problems(lk: lake.Lake, session: date) -> list[str]:
+    """A table that has data from before `session` must also have `session`.
+    (Tables that haven't started collecting yet are not flagged.)"""
+    problems = []
+    for table in (lake.BARS, lake.QUOTES):
+        days = lk.partitions(table)
+        if any(d < session for d in days) and session not in days:
+            problems.append(f"{table} has no partition for {session}")
+    return problems
+
+
+# ---------------------------------------------------------------------- #
+# collect_quotes
+# ---------------------------------------------------------------------- #
+
+
+def collect_quotes(event: dict | None, context: Any = None) -> dict[str, Any]:
+    event = event or {}
+    d = deps_factory()
+    now = d.clock().replace(second=0, microsecond=0)
+    force = bool(event.get("force"))
+    if not force and not is_regular_session(now):
+        return {"skipped": "outside the regular session"}
+
+    client = _client(d)
+    rows, missing = collectors.fetch_quotes(client, tradable_symbols(d.universe), now)
+    if not force and not collectors.market_is_live(rows, now):
+        return {"skipped": "market closed (no trades in the last 15 minutes)", "quotes": len(rows)}
+
+    day = now_et(now).date()
+    prefix = event.get("prefix", lake.QUOTES)
+    key = f"{prefix}/dt={day.isoformat()}/{now_et(now):%H%M}.parquet"
+    result = {"key": key, "quotes": len(rows), "missing": missing, "calls": client.calls}
+    if event.get("dry_run"):
+        result["dry_run"] = True
+        result["sample"] = {k: str(v) for k, v in rows[0].items()} if rows else None
+    else:
+        result["bytes"] = d.lake.put(key, lake.to_table(rows, lake.QUOTES_SCHEMA))
+    log.info("collect_quotes %s", {k: v for k, v in result.items() if k != "sample"})
+    return result
+
+
+# ---------------------------------------------------------------------- #
+# end_of_day
+# ---------------------------------------------------------------------- #
+
+
+def _days_from_event(event: dict, today: date) -> list[date]:
+    if event.get("dates"):
+        return sorted(date.fromisoformat(s) for s in event["dates"])
+    if event.get("backfill_days"):
+        return weekdays_back(today, int(event["backfill_days"]))
+    return [today]
+
+
+def end_of_day(event: dict | None, context: Any = None) -> dict[str, Any]:
+    event = event or {}
+    d = deps_factory()
+    now = d.clock()
+    today = now_et(now).date()
+    days = _days_from_event(event, today)
+    client = _client(d)
+    tradable = tradable_symbols(d.universe)
+    indexes = index_symbols(d.universe)
+
+    per_day = {}
+    for day in days:
+        eq_rows, eq_empty = collectors.fetch_equity_bars(client, tradable, day, now)
+        # A session is a day stocks traded. Indexes alone don't count: CBOE
+        # publishes VIX on some exchange holidays (e.g. Labor Day).
+        ix_rows, ix_empty = (collectors.fetch_index_bars(client, indexes, day, now)
+                             if eq_rows else ([], []))
+        rows = eq_rows + ix_rows
+        info: dict[str, Any] = {"bars": len(rows)}
+        if rows:
+            key = lake.partition_prefix(lake.BARS, day) + "bars.parquet"
+            info["bytes"] = d.lake.put(key, lake.to_table(rows, lake.BARS_SCHEMA))
+            info["symbols"] = len({r["symbol"] for r in rows})
+            info["no_bars"] = sorted(set(eq_empty + ix_empty))
+        else:
+            info["note"] = "no session (holiday, weekend, or outside Robinhood's history)"
+        info["quotes_compacted"] = compact_quotes(d.lake, day)
+        per_day[day.isoformat()] = info
+
+    d.lake.put(f"{lake.UNIVERSE}/universe.parquet", _universe_table(d.universe, today))
+    result = {"days": per_day, "calls": client.calls}
+    log.info("end_of_day %s", {k: {kk: vv for kk, vv in v.items() if kk != "no_bars"}
+                              for k, v in per_day.items()})
+    return result
+
+
+def compact_quotes(lk: lake.Lake, day: date) -> int:
+    """Merge a day's 5-minute snapshot files into quotes.parquet. Returns the
+    number of snapshot files merged (0 if there was nothing new)."""
+    prefix = lake.partition_prefix(lake.QUOTES, day)
+    keys = lk.keys(prefix)
+    daily_key = prefix + lake.QUOTES_DAILY_FILE
+    snapshots = [k for k in keys if k != daily_key]
+    if not snapshots:
+        return 0
+    tables = [lk.get(k).cast(lake.QUOTES_SCHEMA) for k in keys]
+    merged = pa.concat_tables(tables)
+    # de-duplicate (snapshot_ts, symbol), keeping the last copy
+    seen: dict[tuple, int] = {}
+    snap = merged.column("snapshot_ts").to_pylist()
+    sym = merged.column("symbol").to_pylist()
+    for i, k in enumerate(zip(snap, sym, strict=True)):
+        seen[k] = i
+    merged = merged.take(sorted(seen.values(), key=lambda i: (snap[i], sym[i])))
+    lk.put(daily_key, merged)
+    lk.delete(snapshots)
+    return len(snapshots)
+
+
+def _universe_table(universe: list[Instrument], today: date) -> pa.Table:
+    return lake.to_table([{
+        "symbol": i.symbol, "name": i.name, "asset_class": i.asset_class,
+        "sector": i.sector, "reason": i.reason, "snapshot_date": today,
+    } for i in universe], lake.UNIVERSE_SCHEMA)
+
+
+# ---------------------------------------------------------------------- #
+# macro
+# ---------------------------------------------------------------------- #
+
+
+def macro(event: dict | None, context: Any = None) -> dict[str, Any]:
+    event = event or {}
+    d = deps_factory()
+    now = d.clock()
+    key = d.fred_key()
+    written, failed = {}, {}
+    for series_id in event.get("series") or list(fred.SERIES):
+        try:
+            rows = fred.fetch_series(series_id, key, ingested_at=now)
+            d.lake.put(f"{lake.MACRO}/{series_id}.parquet", lake.to_table(rows, lake.MACRO_SCHEMA))
+            written[series_id] = len(rows)
+        except Exception as e:  # keep going; report every failure at the end
+            failed[series_id] = str(e)[:200]
+    result = {"written": written, "failed": failed}
+    log.info("macro %s", result)
+    if failed:
+        raise RuntimeError(f"FRED series failed: {failed}")
+    return result
