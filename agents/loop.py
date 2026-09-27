@@ -11,6 +11,7 @@ and is fully unit-testable offline with a scripted fake.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -72,6 +73,9 @@ def parse_args(raw: str) -> dict[str, Any]:
 
 def default_completion(**kwargs: Any) -> Any:
     """Lazy litellm shim so importing the agents needs no litellm / network."""
+    # litellm downloads its model price map from GitHub at import time; when that
+    # request stalls, the first agent call hangs for minutes. Use the bundled copy.
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     import litellm
 
     return litellm.completion(**kwargs)
