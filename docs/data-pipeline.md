@@ -6,15 +6,19 @@ It costs well under a dollar a month.
 
 ```
 EventBridge Scheduler (America/New_York)
-  08:00 daily          token_keeper    renew the Robinhood session if < 2 days left; check yesterday landed
+  08:00 daily          token_keeper    renew the Robinhood session if < 2 days left; check the last
+                                       session landed and is complete
   every 5 min, RTH     collect_quotes  bid/ask/last for the universe
   16:30 weekdays       end_of_day      1-minute bars (stocks, ETFs, VIX/SPX/NDX); merge quotes; universe
+  17:00 weekdays       daily_history   official daily bars since 2016 (rewritten); earnings snapshot
   18:00 weekdays       macro           FRED series with every vintage
           |
           v
 S3  s3://pm-data-<account>-<region>/          Glue catalog pm_lake (partition projection)
       bars_1m/dt=YYYY-MM-DD/bars.parquet   <-  Athena workgroup pm (1 GB scan cap per query)
       quotes/dt=YYYY-MM-DD/quotes.parquet
+      bars_1d/bars_1d.parquet
+      earnings/dt=YYYY-MM-DD/earnings.parquet
       macro_daily/<SERIES>.parquet
       universe/universe.parquet
           |
@@ -45,7 +49,22 @@ All timestamps are UTC with millisecond precision.
 Prices are raw, as traded that day (not split-adjusted), and `ts` is the start of the bar.
 Minutes without a trade have no row, so thinly traded names have fewer than 390 bars a day.
 Indexes (VIX, SPX, NDX) are included with `asset_class = 'index'` and `volume = 0`.
-Robinhood keeps about one month of minute history, so the first deploy backfills that month.
+Robinhood keeps about six weeks of minute history (the lake starts on 2026-08-14).
+
+**Minute-bar volume is not the day's volume.**
+It leaves out the opening and closing auctions and off-exchange prints, so it adds up to roughly 30-45% of the official daily volume, and the share moves from day to day.
+The last minute's close is also not the official close (the closing auction prints after it).
+Use minute bars for intraday prices and `bars_1d` for daily closes and volume.
+
+**`bars_1d`**: official daily bars for every name since 2016-01-04: the closing-auction close and consolidated volume (they match the exchanges' figures exactly), split-adjusted.
+The whole table is re-fetched and rewritten every night, so a future split is applied to the full history automatically.
+Index rows (VIX, SPX, NDX) are unadjusted values with `volume = 0`.
+The job refuses to replace the table with one under 90% of its previous size, so a partial response from Robinhood can never truncate the history.
+
+**`earnings`**: report date, timing (`am` before the open, `pm` after the close), whether the date is confirmed, and EPS estimate and actual.
+Each `dt` partition is a snapshot of what was known that day: the calendar from the past week through the next 31 days.
+The first run also stores each stock's trailing eight quarters.
+`store.earnings(as_of=...)` returns every report as it was known on that date, so features never use a date that was announced later.
 
 **`quotes`**: bid, ask and last trade for every stock and ETF, every 5 minutes during the regular session.
 Snapshot files are merged into one file per day at 16:30.
@@ -111,6 +130,11 @@ Robinhood rotates the refresh token on every renewal, so only the token keeper r
 **A job failed.**
 Logs are in CloudWatch under `/aws/lambda/pm-<job>`.
 Every job is idempotent: re-invoke it, for example `{"dates": ["2026-09-25"]}` for `pm-end-of-day`.
+`pm-daily-history` accepts `{"earnings_history": true}` to re-pull every stock's trailing eight quarters.
+
+**What the morning check verifies.**
+The token keeper checks the last completed session: at least 95% of stocks and ETFs have minute bars, SPY has at least 200 of them (a half-day has 210), quote snapshots cover at least 80% of the session, `bars_1d` has the session for at least 95% of names, and the newest earnings snapshot is not older than the session.
+Any failure raises an error, which triggers the alarm email.
 
 **Checking a job without writing data.**
 `pm-collect-quotes` accepts `{"force": true, "dry_run": true}`.
@@ -126,6 +150,8 @@ from core import store, volatility
 
 store.sync()                                     # incremental mirror into data/lake/
 bars = store.bars(["AMD", "NVDA"], start="2026-09-01")
+daily = store.daily_bars(["AMD"], start="2016-01-01")    # official closes and volume
+earnings = store.earnings(as_of="2026-09-01")    # report dates as known then
 rv = volatility.realized_variance(bars)          # one row per symbol-day
 ds = volatility.har_dataset(rv, horizon=3)       # HAR features + 3-day forward variance
 

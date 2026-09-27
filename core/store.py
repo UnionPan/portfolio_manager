@@ -1,7 +1,8 @@
 """Read the cloud market-data lake from a notebook.
 
-Two ways in, over the same four tables (`bars_1m`, `quotes`, `macro_daily`,
-`universe`, all written by the pipeline in `pipeline/`):
+Two ways in, over the same tables (all written by the pipeline in `pipeline/`):
+`bars_1m` (1-minute bars), `bars_1d` (official daily bars since 2016),
+`quotes`, `earnings`, `macro_daily`, `universe`.
 
 - **Remote SQL on Athena.** `store.sql("SELECT ...")` runs in AWS and returns a
   DataFrame. Nothing is downloaded but the result; you pay $5 per TB scanned
@@ -9,7 +10,7 @@ Two ways in, over the same four tables (`bars_1m`, `quotes`, `macro_daily`,
 - **A local mirror + DuckDB.** `store.sync()` copies new/changed Parquet files
   into `data/lake/`; `store.duck()` gives a DuckDB connection with the same
   table names, and `bars()`, `quotes()`, `macro()`, `universe()` wrap the common
-  queries. Fast, free, and works offline.
+  queries (plus `daily_bars()` and `earnings()`). Fast, free, and works offline.
 
     from core import store
     store.sync()                                   # incremental, seconds
@@ -18,8 +19,10 @@ Two ways in, over the same four tables (`bars_1m`, `quotes`, `macro_daily`,
     con.sql("SELECT symbol, count(*) FROM bars_1m GROUP BY 1").df()
     store.sql("SELECT dt, count(*) FROM bars_1m WHERE dt >= '2026-09-01' GROUP BY 1")
 
-Timestamps are UTC. `dt` is the US/Eastern trading date. Bar prices are raw
-(not split-adjusted); `ts` is the bar's start.
+Timestamps are UTC. `dt` is the US/Eastern trading date. 1-minute bars are raw
+prices (as traded) with partial volume (no auctions or off-exchange prints);
+`ts` is the bar's start. Daily bars carry the official close and consolidated
+volume, split-adjusted as of the latest nightly rewrite.
 
 Configuration comes from the environment (PM_LAKE_BUCKET, PM_LAKE_DATABASE,
 PM_LAKE_WORKGROUP, AWS_PROFILE, AWS_REGION) and otherwise from the deployed
@@ -42,8 +45,8 @@ import pandas as pd
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 STACK_NAME = "PortfolioManagerData"
-PARTITIONED = ("bars_1m", "quotes")
-TABLES = ("bars_1m", "quotes", "macro_daily", "universe")
+PARTITIONED = ("bars_1m", "quotes", "earnings")
+TABLES = ("bars_1m", "bars_1d", "quotes", "earnings", "macro_daily", "universe")
 ATHENA_USD_PER_TB = 5.0
 
 
@@ -313,6 +316,37 @@ def quotes(symbols: Iterable[str] | str | None = None, start: Any = None, end: A
                CASE WHEN bid > 0 AND ask >= bid THEN (ask - bid) / ((bid + ask) / 2) * 1e4 END
                    AS spread_bps
         FROM quotes {_where(symbols, start, end)} ORDER BY symbol, snapshot_ts""")
+
+
+def daily_bars(symbols: Iterable[str] | str | None = None, start: Any = None, end: Any = None,
+               *, con: Any = None) -> pd.DataFrame:
+    """Official daily bars (split-adjusted close, consolidated volume) since 2016."""
+    con = con or duck()
+    return _query(con, "bars_1d",
+                  f"SELECT * FROM bars_1d {_where(symbols, start, end, 'date')} ORDER BY symbol, date")
+
+
+def earnings(symbols: Iterable[str] | str | None = None, *, as_of: Any = None,
+             con: Any = None) -> pd.DataFrame:
+    """Earnings dates and EPS, one row per report.
+
+    Each report appears as it was known in the latest snapshot taken on or
+    before `as_of` (default: the latest snapshot). Use `as_of` for features, so
+    a date that was only announced later does not leak into the past.
+    """
+    con = con or duck()
+    where = []
+    if symbols is not None:
+        where.append(f"symbol IN {_in_list([symbols] if isinstance(symbols, str) else symbols)}")
+    if as_of is not None:
+        where.append(f"dt <= DATE '{pd.Timestamp(as_of).date()}'")
+    clause = ("WHERE " + " AND ".join(where)) if where else ""
+    return _query(con, "earnings", f"""
+        SELECT * EXCLUDE (rn) FROM (
+            SELECT *, row_number() OVER (PARTITION BY symbol, fiscal_year, fiscal_quarter
+                                         ORDER BY dt DESC) AS rn
+            FROM earnings {clause})
+        WHERE rn = 1 ORDER BY symbol, report_date""")
 
 
 def macro(series: Iterable[str] | str | None = None, *, as_of: Any = None,

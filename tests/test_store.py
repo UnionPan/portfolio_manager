@@ -71,6 +71,20 @@ def lake_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             mk(date(2026, 3, 1), 2.1, date(2026, 5, 12), date(9999, 12, 31)),
             mk(date(2026, 4, 1), 2.3, date(2026, 5, 12), date(9999, 12, 31)),
         ], lake.MACRO_SCHEMA))
+        lk.put(lake.DAILY_FILE, lake.to_table([
+            {"symbol": "AAA", "date": d, "open": 1.0, "high": 2.0, "low": 0.5, "close": c,
+             "volume": 1_000_000, "asset_class": "stock", "adjustment": "split",
+             "source": "test", "ingested_at": snap}
+            for d, c in [(d1, 101.0), (d2, 103.5)]], lake.DAILY_SCHEMA))
+        # AAA Q3 earnings first announced for Oct 20 (tentative), later moved to Oct 22
+        er = lambda d, v, est: {"symbol": "AAA", "fiscal_year": 2026, "fiscal_quarter": 3,  # noqa: E731
+                                "report_date": d, "timing": "pm", "verified": v,
+                                "eps_estimate": est, "eps_actual": None, "source": "calendar",
+                                "ingested_at": snap}
+        lk.put("earnings/dt=2026-09-24/earnings.parquet",
+               lake.to_table([er(date(2026, 10, 20), False, 1.0)], lake.EARNINGS_SCHEMA))
+        lk.put("earnings/dt=2026-09-25/earnings.parquet",
+               lake.to_table([er(date(2026, 10, 22), True, 1.1)], lake.EARNINGS_SCHEMA))
         lk.put("universe/universe.parquet", lake.to_table([
             {"symbol": "AAA", "name": "Aaa", "asset_class": "stock", "sector": "Tech",
              "reason": "holding", "snapshot_date": d2}], lake.UNIVERSE_SCHEMA))
@@ -82,7 +96,7 @@ def test_sync_is_incremental_and_mirrors_deletes(lake_env) -> None:
     cfg = lake_env["cfg"]
     first = store.sync(cfg=cfg)
     assert first.loc["bars_1m", "downloaded"] == 2
-    assert first["downloaded"].sum() == 5
+    assert first["downloaded"].sum() == 8
     again = store.sync(cfg=cfg)
     assert again["downloaded"].sum() == 0
     # the nightly merge replaces snapshot files; the mirror follows
@@ -111,6 +125,19 @@ def test_duck_views_and_accessors(lake_env) -> None:
     q = store.quotes("AAA", con=con)
     assert q["spread_bps"].iloc[0] == pytest.approx(20.0)
     assert store.universe(con=con)["sector"].tolist() == ["Tech"]
+
+
+def test_daily_bars_and_point_in_time_earnings(lake_env) -> None:
+    cfg = lake_env["cfg"]
+    store.sync(["bars_1d", "earnings"], cfg=cfg)
+    con = store.duck(cfg)
+    d = store.daily_bars("AAA", start="2026-09-25", con=con)
+    assert d["close"].tolist() == [103.5] and d["volume"].tolist() == [1_000_000]
+    latest = store.earnings("AAA", con=con)
+    assert str(latest["report_date"].iloc[0])[:10] == "2026-10-22" and bool(latest["verified"].iloc[0])
+    then = store.earnings("AAA", as_of="2026-09-24", con=con)
+    assert str(then["report_date"].iloc[0])[:10] == "2026-10-20"  # what was known that day
+    assert len(then) == len(latest) == 1
 
 
 def test_macro_point_in_time(lake_env) -> None:

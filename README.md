@@ -113,7 +113,7 @@ pm/        installable-app layer: config + the portfolio-manager CLI
 pipeline/  AWS data pipeline (CDK stack + Lambda collectors + universe.csv)
 scripts/   process launchers + one-shot CLIs (e.g. refresh_positions, pipeline_setup)
 docs/      guides, roadmap, architecture, write-ups
-tests/     pytest (330 tests)
+tests/     pytest (338 tests)
 ```
 
 ## Robinhood (optional, read-only)
