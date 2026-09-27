@@ -2,15 +2,18 @@
 
 Layout (one bucket):
 
-    bars_1m/dt=YYYY-MM-DD/bars.parquet        1-minute bars, regular session
+    bars_1m/dt=YYYY-MM-DD/bars.parquet        1-minute bars, regular session, raw prices
     quotes/dt=YYYY-MM-DD/HHMM.parquet         bid/ask snapshots, merged nightly
     quotes/dt=YYYY-MM-DD/quotes.parquet         into one file per day
+    bars_1d/bars_1d.parquet                   official daily bars since 2016, split-adjusted,
+                                                rewritten nightly (so past splits stay applied)
+    earnings/dt=YYYY-MM-DD/earnings.parquet   earnings dates as known on that day
     macro_daily/<SERIES_ID>.parquet           FRED series with every vintage
     universe/universe.parquet                 the collection list
 
-`dt` is the US/Eastern trading date. Timestamps are UTC, millisecond precision
-(what Athena reads natively). Writes of a whole partition overwrite it, so every
-job is safe to re-run.
+`dt` is the US/Eastern trading date (for `earnings`, the snapshot date).
+Timestamps are UTC, millisecond precision (what Athena reads natively). Writes
+of a whole partition or file overwrite it, so every job is safe to re-run.
 """
 
 from __future__ import annotations
@@ -24,6 +27,9 @@ import pyarrow.parquet as pq
 
 BARS = "bars_1m"
 QUOTES = "quotes"
+DAILY = "bars_1d"
+EARNINGS = "earnings"
+DAILY_FILE = "bars_1d/bars_1d.parquet"
 MACRO = "macro_daily"
 UNIVERSE = "universe"
 QUOTES_DAILY_FILE = "quotes.parquet"
@@ -59,6 +65,33 @@ QUOTES_SCHEMA = pa.schema([
     ("source", pa.string()),
 ])
 
+DAILY_SCHEMA = pa.schema([
+    ("symbol", pa.string()),
+    ("date", pa.date32()),       # trading date
+    ("open", pa.float64()),
+    ("high", pa.float64()),
+    ("low", pa.float64()),
+    ("close", pa.float64()),     # official close (closing auction)
+    ("volume", pa.int64()),      # consolidated volume; 0 for indexes
+    ("asset_class", pa.string()),
+    ("adjustment", pa.string()),  # 'split' for stocks/ETFs, 'none' for indexes
+    ("source", pa.string()),
+    ("ingested_at", TS),
+])
+
+EARNINGS_SCHEMA = pa.schema([
+    ("symbol", pa.string()),
+    ("fiscal_year", pa.int32()),
+    ("fiscal_quarter", pa.int32()),
+    ("report_date", pa.date32()),
+    ("timing", pa.string()),         # 'am' (before the open) / 'pm' (after the close)
+    ("verified", pa.bool_()),        # False: the date is tentative
+    ("eps_estimate", pa.float64()),
+    ("eps_actual", pa.float64()),    # null until reported
+    ("source", pa.string()),         # 'calendar' or 'history'
+    ("ingested_at", TS),
+])
+
 MACRO_SCHEMA = pa.schema([
     ("series_id", pa.string()),
     ("date", pa.date32()),            # observation date
@@ -77,7 +110,8 @@ UNIVERSE_SCHEMA = pa.schema([
     ("snapshot_date", pa.date32()),
 ])
 
-SCHEMAS = {BARS: BARS_SCHEMA, QUOTES: QUOTES_SCHEMA, MACRO: MACRO_SCHEMA, UNIVERSE: UNIVERSE_SCHEMA}
+SCHEMAS = {BARS: BARS_SCHEMA, QUOTES: QUOTES_SCHEMA, DAILY: DAILY_SCHEMA,
+           EARNINGS: EARNINGS_SCHEMA, MACRO: MACRO_SCHEMA, UNIVERSE: UNIVERSE_SCHEMA}
 
 
 def partition_prefix(table: str, day: date) -> str:
@@ -103,9 +137,12 @@ class Lake:
         self.s3.put_object(Bucket=self.bucket, Key=key, Body=body)
         return len(body)
 
-    def get(self, key: str) -> pa.Table:
+    def get(self, key: str, columns: list[str] | None = None) -> pa.Table:
         body = self.s3.get_object(Bucket=self.bucket, Key=key)["Body"].read()
-        return pq.read_table(io.BytesIO(body))
+        return pq.read_table(io.BytesIO(body), columns=columns)
+
+    def exists(self, key: str) -> bool:
+        return bool(self.keys(key))
 
     def keys(self, prefix: str) -> list[str]:
         out: list[str] = []

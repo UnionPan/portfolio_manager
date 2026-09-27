@@ -4,6 +4,7 @@
       ├─ 08:00 daily          → token_keeper   (renew Robinhood session, freshness check)
       ├─ every 5 min, RTH     → collect_quotes (bid/ask snapshots)
       ├─ 16:30 weekdays       → end_of_day     (1-minute bars, merge quotes)
+      ├─ 17:00 weekdays       → daily_history  (official daily bars since 2016, earnings dates)
       ├─ 18:00 weekdays       → macro          (FRED, all vintages)
       └─ 07:00 daily          → Cost Explorer: keep the `project` cost-allocation tag active
     S3 (Parquet)  ←→  Glue tables (partition projection)  ←  Athena workgroup `pm`
@@ -58,6 +59,17 @@ QUOTES_COLUMNS = [
 MACRO_COLUMNS = [
     ("series_id", "string"), ("date", "date"), ("value", "double"),
     ("realtime_start", "date"), ("realtime_end", "date"), ("ingested_at", "timestamp"),
+]
+DAILY_COLUMNS = [
+    ("symbol", "string"), ("date", "date"), ("open", "double"), ("high", "double"),
+    ("low", "double"), ("close", "double"), ("volume", "bigint"), ("asset_class", "string"),
+    ("adjustment", "string"), ("source", "string"), ("ingested_at", "timestamp"),
+]
+EARNINGS_COLUMNS = [
+    ("symbol", "string"), ("fiscal_year", "int"), ("fiscal_quarter", "int"),
+    ("report_date", "date"), ("timing", "string"), ("verified", "boolean"),
+    ("eps_estimate", "double"), ("eps_actual", "double"), ("source", "string"),
+    ("ingested_at", "timestamp"),
 ]
 UNIVERSE_COLUMNS = [
     ("symbol", "string"), ("name", "string"), ("asset_class", "string"), ("sector", "string"),
@@ -144,15 +156,19 @@ class DataPipelineStack(Stack):
             "end-of-day", "end_of_day", memory=1024, timeout=Duration.minutes(10),
             retries=2, max_age=Duration.hours(2),
             description="1-minute bars for the day, merge quote snapshots, universe snapshot")
+        daily_history = function(
+            "daily-history", "daily_history", memory=1024, timeout=Duration.minutes(10),
+            retries=1, max_age=Duration.hours(2),
+            description="Official daily bars since 2016 (rewritten nightly) and earnings dates")
         macro = function(
             "macro", "macro", memory=512, timeout=Duration.minutes(10),
             retries=1, max_age=Duration.hours(2),
             description="FRED series with all vintages")
 
         bucket.grant_read(token_keeper)
-        for fn in (quotes, end_of_day, macro):
+        for fn in (quotes, end_of_day, daily_history, macro):
             bucket.grant_read_write(fn)
-        for fn in (token_keeper, quotes, end_of_day):
+        for fn in (token_keeper, quotes, end_of_day, daily_history):
             fn.add_to_role_policy(read_token)
         # Only the token keeper may rotate the session (refresh tokens are single-use).
         token_keeper.add_to_role_policy(iam.PolicyStatement(
@@ -176,6 +192,9 @@ class DataPipelineStack(Stack):
         scheduler.Schedule(self, "EndOfDaySchedule", schedule_name="pm-end-of-day",
                            schedule=cron(minute="30", hour="16", week_day="MON-FRI"),
                            target=invoke(end_of_day, Duration.hours(2)))
+        scheduler.Schedule(self, "DailyHistorySchedule", schedule_name="pm-daily-history",
+                           schedule=cron(minute="0", hour="17", week_day="MON-FRI"),
+                           target=invoke(daily_history, Duration.hours(2)))
         scheduler.Schedule(self, "MacroSchedule", schedule_name="pm-macro",
                            schedule=cron(minute="0", hour="18", week_day="MON-FRI"),
                            target=invoke(macro, Duration.hours(2)))
@@ -199,6 +218,7 @@ class DataPipelineStack(Stack):
             (token_keeper, 1, "token keeper failed (session renewal or data freshness)"),
             (quotes, 3, "quote collector failed 3+ times in an hour"),
             (end_of_day, 1, "end-of-day bars job failed"),
+            (daily_history, 1, "daily bars / earnings job failed"),
             (macro, 1, "macro (FRED) job failed"),
         ):
             alarm = cw.Alarm(
@@ -284,6 +304,10 @@ class DataPipelineStack(Stack):
               description="Bid/ask/last snapshots every 5 minutes in market hours")
         table("macro_daily", MACRO_COLUMNS, partitioned=False,
               description="FRED observations with every vintage (realtime_start/end)")
+        table("bars_1d", DAILY_COLUMNS, partitioned=False,
+              description="Official daily bars since 2016, split-adjusted, rewritten nightly")
+        table("earnings", EARNINGS_COLUMNS, partitioned=True,
+              description="Earnings dates and EPS as known on each snapshot date (dt)")
         table("universe", UNIVERSE_COLUMNS, partitioned=False,
               description="The collection universe (latest snapshot)")
 

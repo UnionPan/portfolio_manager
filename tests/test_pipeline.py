@@ -249,11 +249,25 @@ def _bar(ts: str, px: float, *, index: bool = False, interpolated: bool = False)
     return b
 
 
+def _day(d: str, px: float, *, index: bool = False) -> dict:
+    sfx = "_value" if index else "_price"
+    b = {"begins_at": f"{d}T00:00:00Z", **{f"{k}{sfx}": str(px) for k in ("open", "high", "low", "close")}}
+    if not index:
+        b.update(volume=1000, session="reg")
+    return b
+
+
+def _earning(sym: str, q: int, d: str, est: str | None, act: str | None, *, verified: bool) -> dict:
+    return {"symbol": sym, "year": 2026, "quarter": q, "eps": {"estimate": est, "actual": act},
+            "report": {"date": d, "timing": "pm", "verified": verified}}
+
+
 class FakeRobinhood:
     """Canned MCP tool responses keyed by tool name."""
 
     def __init__(self, quotes_trade_time: str = "2026-09-28T14:59:30Z") -> None:
         self.calls = 0
+        self.tools: list[str] = []
         self.initialized = False
         self.trade_time = quotes_trade_time
 
@@ -262,6 +276,26 @@ class FakeRobinhood:
 
     def call_tool(self, name, args):
         self.calls += 1
+        self.tools.append(name)
+        if name == "get_equity_historicals" and args.get("interval") == "day":
+            return {"data": {"results": [{"symbol": s, "bars": [
+                _day("2026-09-24", 10.0), _day("2026-09-25", 11.0),
+            ]} for s in args["symbols"] if s != "GONE"]}}
+        if name == "get_index_historicals" and args.get("interval") == "day":
+            in_window = args["start_time"][:10] <= "2026-09-25" <= args["end_time"][:10]
+            return {"data": {"results": [{"instrument_id": "vix-id", "symbol": "VIX", "bars": [
+                _day("2026-09-25", 15.5, index=True)] if in_window else []}]}}
+        if name == "get_earnings_calendar":
+            if args["days"] < 0:
+                return {"data": {"results": []}}
+            return {"data": {"results": [
+                _earning("AAA", 3, "2026-10-20", "1.0", None, verified=False),
+                _earning("AAA", 3, "2026-10-20", "1.1", None, verified=True),  # listed twice
+                _earning("ZZZ", 3, "2026-10-21", "2.0", None, verified=True),  # not ours
+            ]}}
+        if name == "get_earnings_results":
+            return {"data": {"results": [
+                _earning(args["symbol"], 2, "2026-07-20", "0.9", "1.0", verified=True)]}}
         if name == "get_equity_historicals":
             return {"data": {"results": [{"symbol": s, "bars": [
                 _bar("2026-09-25T13:29:00Z", 1.0),                      # before the open
@@ -485,14 +519,106 @@ def test_token_keeper_refreshes_and_saves_before_use(pipeline) -> None:
     assert pipeline["deps"].tokens.load().refresh_token == "r-new"
 
 
+def _minute_bars(symbols: list[str], day: date, per_symbol: int) -> pa.Table:
+    start = datetime(day.year, day.month, day.day, 13, 30, tzinfo=UTC)
+    rows = [{"symbol": s, "ts": start + timedelta(minutes=i), "open": 1.0, "high": 1.0,
+             "low": 1.0, "close": 1.0, "volume": 1, "session": "reg", "asset_class": "stock",
+             "source": "t", "ingested_at": start} for s in symbols for i in range(per_symbol)]
+    return lake.to_table(rows, lake.BARS_SCHEMA)
+
+
 def test_token_keeper_flags_missing_partition(pipeline) -> None:
     _before_open_monday(pipeline)
     lk = pipeline["deps"].lake
-    lk.put("bars_1m/dt=2026-09-24/bars.parquet", pa.table({"x": [1]}))
+    lk.put("bars_1m/dt=2026-09-24/bars.parquet", _minute_bars(["AAA", "BBB"], date(2026, 9, 24), 2))
     with pytest.raises(handlers.DataFreshnessError, match="bars_1m has no partition for 2026-09-25"):
         handlers.token_keeper({})
-    lk.put("bars_1m/dt=2026-09-25/bars.parquet", pa.table({"x": [1]}))
+    lk.put("bars_1m/dt=2026-09-25/bars.parquet", _minute_bars(["AAA", "BBB"], date(2026, 9, 25), 2))
     assert handlers.token_keeper({})["freshness_problems"] == []
+
+
+def test_data_problems_catches_incomplete_session(pipeline) -> None:
+    lk = pipeline["deps"].lake
+    s1, s2 = date(2026, 9, 24), date(2026, 9, 25)
+    tradable = [f"S{i:02d}" for i in range(19)] + ["SPY"]
+    lk.put(lake.partition_prefix(lake.BARS, s1) + "bars.parquet", _minute_bars(tradable, s1, 1))
+    # the session itself: 5 of 20 symbols, and SPY stopped after 100 minutes
+    lk.put(lake.partition_prefix(lake.BARS, s2) + "bars.parquet",
+           pa.concat_tables([
+               _minute_bars(tradable[:4], s2, 1), _minute_bars(["SPY"], s2, 100)]))
+    snap = lambda day, hhmm: lake.to_table([{  # noqa: E731
+        "snapshot_ts": datetime(day.year, day.month, day.day, 14, 0, tzinfo=UTC)
+        + timedelta(minutes=hhmm), "symbol": "SPY", "bid": 1.0, "ask": 1.0,
+        "last_trade_price": 1.0, "last_trade_ts": None, "bid_ts": None, "ask_ts": None,
+        "previous_close": None, "previous_close_date": None, "state": "active", "source": "t"}],
+        lake.QUOTES_SCHEMA)
+    lk.put(lake.partition_prefix(lake.QUOTES, s1) + "1000.parquet", snap(s1, 0))
+    for m in (0, 5, 10):
+        lk.put(lake.partition_prefix(lake.QUOTES, s2) + f"10{m:02d}.parquet", snap(s2, m))
+    lk.put(lake.DAILY_FILE, lake.to_table([{
+        "symbol": s, "date": s1, "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1,
+        "asset_class": "stock", "adjustment": "split", "source": "t", "ingested_at": None}
+        for s in tradable], lake.DAILY_SCHEMA))
+    lk.put(lake.partition_prefix(lake.EARNINGS, s1) + "earnings.parquet",
+           lake.to_table([], lake.EARNINGS_SCHEMA))
+
+    problems = handlers._data_problems(lk, s2, tradable)
+    assert any("bars_1m 2026-09-25: only 5/20 symbols" in p for p in problems)
+    assert any("SPY has only 100 minute bars" in p for p in problems)
+    assert any("quotes 2026-09-25: only 3 of ~20 snapshots" in p for p in problems)
+    assert any("bars_1d 2026-09-25: only 0/20 symbols" in p for p in problems)
+    assert any("earnings: newest snapshot is 2026-09-24" in p for p in problems)
+    assert len(problems) == 5
+
+
+def test_fetch_daily_bars_and_dedupe_earnings() -> None:
+    rows, empty = collectors.fetch_daily_bars(FakeRobinhood(), ["AAA", "GONE"],
+                                              date(2016, 1, 1), date(2026, 9, 25))
+    assert [(r["date"], r["close"], r["volume"]) for r in rows] == [
+        (date(2026, 9, 24), 10.0, 1000), (date(2026, 9, 25), 11.0, 1000)]
+    assert empty == ["GONE"] and rows[0]["adjustment"] == "split"
+    cal = collectors.fetch_earnings_calendar(FakeRobinhood(), {"AAA"}, date(2026, 9, 28))
+    assert [(r["symbol"], r["eps_estimate"], r["verified"]) for r in cal] == [("AAA", 1.1, True)]
+
+
+def test_index_daily_bars_walk_in_windows() -> None:
+    fake = FakeRobinhood()
+    seen = []
+    orig = fake.call_tool
+
+    def spy(name, args):
+        if name == "get_index_historicals":
+            seen.append((args["start_time"][:10], args["end_time"][:10]))
+        return orig(name, args)
+
+    fake.call_tool = spy
+    collectors.fetch_index_daily_bars(fake, ["VIX"], date(2016, 1, 1), date(2019, 12, 31))
+    assert seen == [("2016-01-01", "2017-12-30"), ("2017-12-31", "2019-12-30"),
+                    ("2019-12-31", "2019-12-31")]
+
+
+def test_daily_history_writes_bars_and_earnings(pipeline) -> None:
+    out = handlers.daily_history({})
+    lk, fake = pipeline["deps"].lake, pipeline["fake"]
+    daily = lk.get(lake.DAILY_FILE)
+    assert daily.schema.equals(lake.DAILY_SCHEMA)
+    assert out["daily_rows"] == daily.num_rows == 5  # 2 days x AAA, BBB + 1 VIX day
+    assert out["earnings_history"] is True           # first run pulls history
+    assert fake.tools.count("get_earnings_results") == 1   # stocks only (BBB is an ETF)
+    e = lk.get(out["earnings_key"]).to_pylist()
+    assert [(r["fiscal_quarter"], r["source"]) for r in e] == [(2, "history"), (3, "calendar")]
+
+    fake.tools.clear()
+    assert handlers.daily_history({})["earnings_history"] is False
+    assert "get_earnings_results" not in fake.tools
+
+
+def test_daily_history_refuses_to_shrink(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
+    handlers.daily_history({})
+    monkeypatch.setattr(collectors, "fetch_daily_bars", lambda *a, **k: ([], ["AAA"]))
+    with pytest.raises(RuntimeError, match="would shrink"):
+        handlers.daily_history({})
+    assert pipeline["deps"].lake.get(lake.DAILY_FILE).num_rows == 5
 
 
 def test_token_keeper_during_session_checks_previous_day(pipeline) -> None:

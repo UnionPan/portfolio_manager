@@ -1,16 +1,19 @@
 """Lambda entry points. One job each, all idempotent.
 
     token_keeper   daily 08:00 ET   renew the Robinhood session if < N days left,
-                                     then check yesterday's data actually landed
+                                     then check the last session's data is complete
     collect_quotes every 5 min RTH  bid/ask/last snapshot for the universe
     end_of_day     16:30 ET         1-minute bars (stocks, ETFs, indexes), merge
                                      the day's quote snapshots, universe snapshot
+    daily_history  17:00 ET         official daily bars since 2016 (rewritten), and
+                                     an earnings-dates snapshot
     macro          18:00 ET         FRED series with all vintages
 
 Events are optional overrides, handy for backfills and tests:
     end_of_day      {"dates": ["2026-09-24"]} or {"backfill_days": 25}
     collect_quotes  {"force": true, "dry_run": true, "prefix": "_test/quotes"}
     token_keeper    {"force_refresh": true}
+    daily_history   {"earnings_history": true}   (also runs automatically the first time)
     macro           {"series": ["VIXCLS"]}
 """
 
@@ -36,7 +39,15 @@ log.setLevel(logging.INFO)
 
 
 class DataFreshnessError(RuntimeError):
-    """Yesterday's data did not land: raised so the failure alarm fires."""
+    """The last session's data is missing or incomplete: raised so the alarm fires."""
+
+
+# Completeness thresholds for the token keeper's daily check
+MIN_SYMBOL_COVERAGE = 0.95   # share of stocks/ETFs that must have bars
+MIN_SESSION_BARS = 200       # SPY minute bars; a 13:00 half-day close has 210
+MIN_SNAPSHOT_COVERAGE = 0.8  # quote snapshots vs. one per 5 minutes of session
+DAILY_FROM = date(2016, 1, 1)
+MAX_DAILY_SHRINK = 0.9       # never replace bars_1d with a table under 90% of its size
 
 
 @dataclass
@@ -111,7 +122,7 @@ def token_keeper(event: dict | None, context: Any = None) -> dict[str, Any]:
     if last_session == now_et(now).date() and is_regular_session(now):
         last_session = max(d for d in weekdays_back(last_session, 2) if d < last_session)
 
-    problems = _freshness_problems(d.lake, last_session)
+    problems = _data_problems(d.lake, last_session, tradable_symbols(d.universe))
     result = {
         "refreshed": refreshed,
         "days_left_before": round(before_s / 86400, 2),
@@ -125,14 +136,52 @@ def token_keeper(event: dict | None, context: Any = None) -> dict[str, Any]:
     return result
 
 
-def _freshness_problems(lk: lake.Lake, session: date) -> list[str]:
-    """A table that has data from before `session` must also have `session`.
-    (Tables that haven't started collecting yet are not flagged.)"""
-    problems = []
-    for table in (lake.BARS, lake.QUOTES):
-        days = lk.partitions(table)
-        if any(d < session for d in days) and session not in days:
-            problems.append(f"{table} has no partition for {session}")
+def _data_problems(lk: lake.Lake, session: date, tradable: list[str]) -> list[str]:
+    """Check that `session` landed and is complete. Tables that have not started
+    collecting yet (no data before `session`) are skipped."""
+    problems: list[str] = []
+    need = MIN_SYMBOL_COVERAGE * len(tradable)
+    spy_bars = None
+
+    days = lk.partitions(lake.BARS)
+    if any(d < session for d in days):
+        if session not in days:
+            problems.append(f"bars_1m has no partition for {session}")
+        else:
+            key = lake.partition_prefix(lake.BARS, session) + "bars.parquet"
+            syms = lk.get(key, columns=["symbol"]).column("symbol").to_pylist()
+            covered = len(set(syms) & set(tradable))
+            if covered < need:
+                problems.append(f"bars_1m {session}: only {covered}/{len(tradable)} symbols")
+            if "SPY" in tradable:
+                spy_bars = syms.count("SPY")
+                if spy_bars < MIN_SESSION_BARS:
+                    problems.append(f"bars_1m {session}: SPY has only {spy_bars} minute bars")
+
+    qdays = lk.partitions(lake.QUOTES)
+    if any(d < session for d in qdays):
+        if session not in qdays:
+            problems.append(f"quotes has no partition for {session}")
+        else:
+            snaps: set = set()
+            for key in lk.keys(lake.partition_prefix(lake.QUOTES, session)):
+                snaps.update(lk.get(key, columns=["snapshot_ts"]).column("snapshot_ts").to_pylist())
+            expected = (spy_bars or 390) // 5
+            if len(snaps) < MIN_SNAPSHOT_COVERAGE * expected:
+                problems.append(f"quotes {session}: only {len(snaps)} of ~{expected} snapshots")
+
+    if lk.exists(lake.DAILY_FILE):
+        t = lk.get(lake.DAILY_FILE, columns=["symbol", "date"])
+        dates = t.column("date").to_pylist()
+        on_day = {s for s, d_ in zip(t.column("symbol").to_pylist(), dates, strict=True)
+                  if d_ == session}
+        covered = len(on_day & set(tradable))
+        if covered < need:
+            problems.append(f"bars_1d {session}: only {covered}/{len(tradable)} symbols")
+
+    edays = lk.partitions(lake.EARNINGS)
+    if edays and max(edays) < session:
+        problems.append(f"earnings: newest snapshot is {max(edays)}, older than {session}")
     return problems
 
 
@@ -244,6 +293,56 @@ def _universe_table(universe: list[Instrument], today: date) -> pa.Table:
         "symbol": i.symbol, "name": i.name, "asset_class": i.asset_class,
         "sector": i.sector, "reason": i.reason, "snapshot_date": today,
     } for i in universe], lake.UNIVERSE_SCHEMA)
+
+
+# ---------------------------------------------------------------------- #
+# daily_history
+# ---------------------------------------------------------------------- #
+
+
+def daily_history(event: dict | None, context: Any = None) -> dict[str, Any]:
+    """Rewrite bars_1d (official daily bars since 2016, split-adjusted as of
+    today) and write today's earnings-dates snapshot."""
+    event = event or {}
+    d = deps_factory()
+    now = d.clock()
+    today = now_et(now).date()
+    client = _client(d)
+
+    tables: list[pa.Table] = []
+    empty: list[str] = []
+    for batch in collectors.chunks(tradable_symbols(d.universe), collectors.BARS_BATCH):
+        rows, e = collectors.fetch_daily_bars(client, batch, DAILY_FROM, today, now)
+        tables.append(lake.to_table(rows, lake.DAILY_SCHEMA))
+        empty.extend(e)
+    ix_rows, ix_missing = collectors.fetch_index_daily_bars(
+        client, index_symbols(d.universe), DAILY_FROM, today, now)
+    tables.append(lake.to_table(ix_rows, lake.DAILY_SCHEMA))
+    daily = pa.concat_tables(tables)
+    if d.lake.exists(lake.DAILY_FILE):
+        prev = d.lake.get(lake.DAILY_FILE, columns=["symbol"]).num_rows
+        if daily.num_rows < MAX_DAILY_SHRINK * prev:
+            raise RuntimeError(f"bars_1d would shrink from {prev:,} to {daily.num_rows:,} rows "
+                               f"(missing: {empty + ix_missing}); kept the previous file")
+    daily_bytes = d.lake.put(lake.DAILY_FILE, daily)
+
+    stocks = [i.symbol for i in d.universe if i.asset_class == "stock"]
+    earnings = collectors.fetch_earnings_calendar(client, set(stocks), today, now)
+    with_history = bool(event.get("earnings_history")) or not d.lake.partitions(lake.EARNINGS)
+    if with_history:
+        earnings = collectors.dedupe_earnings(
+            collectors.fetch_earnings_history(client, stocks, now) + earnings)
+    ekey = lake.partition_prefix(lake.EARNINGS, today) + "earnings.parquet"
+    d.lake.put(ekey, lake.to_table(earnings, lake.EARNINGS_SCHEMA))
+
+    result = {
+        "daily_rows": daily.num_rows, "daily_bytes": daily_bytes,
+        "no_daily_bars": sorted(set(empty + ix_missing)),
+        "earnings_rows": len(earnings), "earnings_history": with_history,
+        "earnings_key": ekey, "calls": client.calls,
+    }
+    log.info("daily_history %s", result)
+    return result
 
 
 # ---------------------------------------------------------------------- #
