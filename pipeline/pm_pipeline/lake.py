@@ -63,6 +63,7 @@ QUOTES_SCHEMA = pa.schema([
     ("previous_close_date", pa.date32()),
     ("state", pa.string()),
     ("source", pa.string()),
+    ("observed_at", TS),         # when the quote was fetched; null in files older than this column
 ])
 
 DAILY_SCHEMA = pa.schema([
@@ -120,6 +121,15 @@ def partition_prefix(table: str, day: date) -> str:
 
 def to_table(rows: list[dict[str, Any]], schema: pa.Schema) -> pa.Table:
     return pa.Table.from_pylist(rows, schema=schema)
+
+
+def conform(table: pa.Table, schema: pa.Schema) -> pa.Table:
+    """Bring a table written under an older schema up to `schema`: columns
+    added since then are filled with nulls, then everything is cast."""
+    for f in schema:
+        if f.name not in table.column_names:
+            table = table.append_column(f.name, pa.nulls(table.num_rows, f.type))
+    return table.select(schema.names).cast(schema)
 
 
 class Lake:

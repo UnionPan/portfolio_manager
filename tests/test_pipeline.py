@@ -484,6 +484,30 @@ def test_collect_quotes_gates(pipeline) -> None:
     assert out["dry_run"] and pipeline["deps"].lake.keys("quotes/") == []
 
 
+def test_fetch_quotes_records_when_each_batch_arrived() -> None:
+    clock = iter([datetime(2026, 9, 28, 15, 0, 41, tzinfo=UTC), datetime(2026, 9, 28, 15, 0, 42, tzinfo=UTC)])
+    symbols = [f"S{i:02d}" for i in range(25)]  # two batches of <= 20
+    slot = datetime(2026, 9, 28, 15, 0, tzinfo=UTC)
+    rows, _ = collectors.fetch_quotes(FakeRobinhood(), symbols, slot, now=lambda: next(clock))
+    assert {r["snapshot_ts"] for r in rows} == {slot}
+    assert [r["observed_at"].second for r in rows] == [41] * 20 + [42] * 5
+
+
+def test_compact_quotes_accepts_files_from_before_observed_at(pipeline) -> None:
+    lk = pipeline["deps"].lake
+    handlers.collect_quotes({})  # new schema, with observed_at
+    old_schema = lake.QUOTES_SCHEMA.remove(lake.QUOTES_SCHEMA.get_field_index("observed_at"))
+    old = lk.get("quotes/dt=2026-09-28/1100.parquet").drop_columns(["observed_at"]).cast(old_schema)
+    old = old.set_column(0, "snapshot_ts", pa.array(
+        [datetime(2026, 9, 28, 14, 55, tzinfo=UTC)] * old.num_rows, lake.TS))
+    lk.put("quotes/dt=2026-09-28/1055.parquet", old)
+    assert handlers.compact_quotes(lk, date(2026, 9, 28)) == 2
+    merged = lk.get("quotes/dt=2026-09-28/quotes.parquet")
+    assert merged.schema.equals(lake.QUOTES_SCHEMA)
+    obs = merged.column("observed_at").to_pylist()
+    assert obs.count(None) == 2 and sum(o is not None for o in obs) == 2
+
+
 def test_compact_quotes_merges_and_deduplicates(pipeline) -> None:
     for minute in (0, 5):
         pipeline["now"]["t"] = datetime(2026, 9, 28, 15, minute, tzinfo=UTC)

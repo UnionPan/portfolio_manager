@@ -54,7 +54,7 @@ QUOTES_COLUMNS = [
     ("snapshot_ts", "timestamp"), ("symbol", "string"), ("bid", "double"), ("ask", "double"),
     ("last_trade_price", "double"), ("last_trade_ts", "timestamp"), ("bid_ts", "timestamp"),
     ("ask_ts", "timestamp"), ("previous_close", "double"), ("previous_close_date", "date"),
-    ("state", "string"), ("source", "string"),
+    ("state", "string"), ("source", "string"), ("observed_at", "timestamp"),
 ]
 MACRO_COLUMNS = [
     ("series_id", "string"), ("date", "date"), ("value", "double"),

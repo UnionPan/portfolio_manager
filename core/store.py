@@ -309,7 +309,12 @@ def bars(symbols: Iterable[str] | str | None = None, start: Any = None, end: Any
 
 def quotes(symbols: Iterable[str] | str | None = None, start: Any = None, end: Any = None,
            *, con: Any = None) -> pd.DataFrame:
-    """Bid/ask snapshots, with mid and spread (in basis points of mid) added."""
+    """Bid/ask snapshots, with mid and spread (in basis points of mid) added.
+
+    `snapshot_ts` is the scheduled 5-minute slot; `observed_at` is when the
+    quote was fetched (about 40 s later). Join on `observed_at` to stay point
+    in time.
+    """
     con = con or duck()
     return _query(con, "quotes", f"""
         SELECT *, (bid + ask) / 2 AS mid,

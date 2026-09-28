@@ -68,6 +68,9 @@ The first run also stores each stock's trailing eight quarters.
 
 **`quotes`**: bid, ask and last trade for every stock and ETF, every 5 minutes during the regular session.
 Snapshot files are merged into one file per day at 16:30.
+`snapshot_ts` is the scheduled 5-minute slot, for grouping; `observed_at` is when the quote was actually fetched (about 40 seconds later), which is the time the data is known as of.
+Use `observed_at` for point-in-time joins and for staleness (`observed_at - last_trade_ts`).
+It is null in snapshots taken before 2026-09-28 12:20 ET, when the column was added.
 There is no history to download later: a missed snapshot is gone.
 
 **`macro_daily`**: FRED observations with every vintage.

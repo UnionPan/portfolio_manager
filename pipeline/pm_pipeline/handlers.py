@@ -274,7 +274,7 @@ def compact_quotes(lk: lake.Lake, day: date) -> int:
     snapshots = [k for k in keys if k != daily_key]
     if not snapshots:
         return 0
-    tables = [lk.get(k).cast(lake.QUOTES_SCHEMA) for k in keys]
+    tables = [lake.conform(lk.get(k), lake.QUOTES_SCHEMA) for k in keys]
     merged = pa.concat_tables(tables)
     # de-duplicate (snapshot_ts, symbol), keeping the last copy
     seen: dict[tuple, int] = {}

@@ -7,7 +7,7 @@ Pure functions over an `McpClient`-like object (anything with
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 
@@ -123,13 +123,20 @@ def fetch_index_bars(client: ToolCaller, symbols: list[str], day: date,
     return rows, missing
 
 
-def fetch_quotes(client: ToolCaller, symbols: list[str],
-                 snapshot_ts: datetime) -> tuple[list[dict], list[str]]:
-    """Current bid/ask/last for `symbols`, stamped with `snapshot_ts`."""
+def fetch_quotes(client: ToolCaller, symbols: list[str], snapshot_ts: datetime,
+                 now: Callable[[], datetime] = lambda: datetime.now(UTC),
+                 ) -> tuple[list[dict], list[str]]:
+    """Current bid/ask/last for `symbols`.
+
+    `snapshot_ts` is the scheduled slot (for grouping); `observed_at` is when
+    each batch's response actually arrived, which is the time the data is
+    known as of. Use `observed_at` for point-in-time joins.
+    """
     rows: list[dict] = []
     missing: list[str] = []
     for batch in chunks(symbols, QUOTES_BATCH):
         data = client.call_tool("get_equity_quotes", {"symbols": batch})["data"]
+        observed_at = now()
         seen = set()
         for res in data.get("results", []):
             q = res.get("quote") or {}
@@ -151,6 +158,7 @@ def fetch_quotes(client: ToolCaller, symbols: list[str],
                 "previous_close_date": date.fromisoformat(prev_date) if prev_date else None,
                 "state": q.get("state"),
                 "source": SOURCE,
+                "observed_at": observed_at,
             })
         missing.extend(s for s in batch if s not in seen)
     return rows, missing
