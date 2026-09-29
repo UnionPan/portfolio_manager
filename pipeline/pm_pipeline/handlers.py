@@ -5,8 +5,8 @@
     collect_quotes every 5 min RTH  bid/ask/last snapshot for the universe
     end_of_day     16:30 ET         1-minute bars (stocks, ETFs, indexes), merge
                                      the day's quote snapshots, universe snapshot
-    daily_history  17:00 ET         official daily bars since 2016 (rewritten), and
-                                     an earnings-dates snapshot
+    daily_history  07:00 ET Tue-Sat official daily bars since 2016 (rewritten) through
+                                     the previous session, and an earnings snapshot
     macro          18:00 ET         FRED series with all vintages
 
 Events are optional overrides, handy for backfills and tests:
@@ -28,6 +28,7 @@ from functools import lru_cache
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from pm_pipeline import collectors, fred, lake
 from pm_pipeline.market import is_regular_session, now_et, parse_ts, weekdays_back
@@ -114,13 +115,7 @@ def token_keeper(event: dict | None, context: Any = None) -> dict[str, Any]:
         refreshed = True
     client = d.mcp_factory(state.access_token)
     client.initialize()
-    spy = client.call_tool("get_equity_quotes", {"symbols": ["SPY"]})
-    # The ET date of SPY's last regular-session trade is the latest completed
-    # session (quote.previous_close_date lags one session on weekends).
-    last_trade = parse_ts(spy["data"]["results"][0]["quote"]["venue_last_trade_time"])
-    last_session = now_et(last_trade).date()
-    if last_session == now_et(now).date() and is_regular_session(now):
-        last_session = max(d for d in weekdays_back(last_session, 2) if d < last_session)
+    last_session = _last_completed_session(client, now)
 
     problems = _data_problems(d.lake, last_session, tradable_symbols(d.universe))
     result = {
@@ -134,6 +129,18 @@ def token_keeper(event: dict | None, context: Any = None) -> dict[str, Any]:
     if problems:
         raise DataFreshnessError("; ".join(problems))
     return result
+
+
+def _last_completed_session(client: Any, now: datetime) -> date:
+    """The ET date of SPY's last regular-session trade, minus today while the
+    session is still open. (quote.previous_close_date lags one session on
+    weekends, so it is not used.)"""
+    spy = client.call_tool("get_equity_quotes", {"symbols": ["SPY"]})
+    last_trade = parse_ts(spy["data"]["results"][0]["quote"]["venue_last_trade_time"])
+    session = now_et(last_trade).date()
+    if session == now_et(now).date() and is_regular_session(now):
+        session = max(d for d in weekdays_back(session, 2) if d < session)
+    return session
 
 
 def _data_problems(lk: lake.Lake, session: date, tradable: list[str]) -> list[str]:
@@ -300,9 +307,18 @@ def _universe_table(universe: list[Instrument], today: date) -> pa.Table:
 # ---------------------------------------------------------------------- #
 
 
+class DailyBarsNotPublishedError(RuntimeError):
+    """Robinhood has not published the last session's daily bar yet."""
+
+
 def daily_history(event: dict | None, context: Any = None) -> dict[str, Any]:
     """Rewrite bars_1d (official daily bars since 2016, split-adjusted as of
-    today) and write today's earnings-dates snapshot."""
+    today) and write today's earnings-dates snapshot.
+
+    Robinhood publishes a day's daily bar some time after that evening (it was
+    missing at 17:00 ET), so this runs the next morning. If the last completed
+    session's bar is still missing, everything else is saved and the job fails,
+    so the alarm names the right cause."""
     event = event or {}
     d = deps_factory()
     now = d.clock()
@@ -318,7 +334,13 @@ def daily_history(event: dict | None, context: Any = None) -> dict[str, Any]:
     ix_rows, ix_missing = collectors.fetch_index_daily_bars(
         client, index_symbols(d.universe), DAILY_FROM, today, now)
     tables.append(lake.to_table(ix_rows, lake.DAILY_SCHEMA))
+    session = _last_completed_session(client, now)
+    # never store a bar for a session that is still in progress
     daily = pa.concat_tables(tables)
+    daily = daily.filter(pc.less_equal(daily["date"], pa.scalar(session, pa.date32())))
+    spy_dates = [x for s, x in zip(daily.column("symbol").to_pylist(),
+                                   daily.column("date").to_pylist(), strict=True) if s == "SPY"]
+    latest = max(spy_dates) if spy_dates else None
     if d.lake.exists(lake.DAILY_FILE):
         prev = d.lake.get(lake.DAILY_FILE, columns=["symbol"]).num_rows
         if daily.num_rows < MAX_DAILY_SHRINK * prev:
@@ -340,8 +362,14 @@ def daily_history(event: dict | None, context: Any = None) -> dict[str, Any]:
         "no_daily_bars": sorted(set(empty + ix_missing)),
         "earnings_rows": len(earnings), "earnings_history": with_history,
         "earnings_key": ekey, "calls": client.calls,
+        "last_session": session.isoformat(),
+        "latest_daily_bar": latest.isoformat() if latest else None,
     }
     log.info("daily_history %s", result)
+    if latest is not None and latest < session:
+        raise DailyBarsNotPublishedError(
+            f"daily bar for {session} not published yet (latest is {latest}); "
+            "the rest was saved. Re-run pm-daily-history later.")
     return result
 
 

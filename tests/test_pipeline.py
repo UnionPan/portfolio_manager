@@ -409,7 +409,7 @@ def test_fred_error_never_leaks_key() -> None:
 
 UNIVERSE = [
     Instrument("AAA", "Aaa", "stock", "Tech", "holding"),
-    Instrument("BBB", "Bbb", "etf", "Benchmark ETF", "benchmark"),
+    Instrument("SPY", "Spy", "etf", "Benchmark ETF", "benchmark"),
     Instrument("VIX", "Vix", "index", "Index", "benchmark"),
 ]
 
@@ -448,9 +448,9 @@ def test_end_of_day_writes_bars_and_universe(pipeline) -> None:
     lk = pipeline["deps"].lake
     bars = lk.get("bars_1m/dt=2026-09-25/bars.parquet")
     assert bars.schema.equals(lake.BARS_SCHEMA)
-    assert sorted(set(bars.column("symbol").to_pylist())) == ["AAA", "BBB", "VIX"]
+    assert sorted(set(bars.column("symbol").to_pylist())) == ["AAA", "SPY", "VIX"]
     uni = lk.get("universe/universe.parquet")
-    assert uni.column("symbol").to_pylist() == ["AAA", "BBB", "VIX"]
+    assert uni.column("symbol").to_pylist() == ["AAA", "SPY", "VIX"]
 
 
 def test_end_of_day_skips_empty_session(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -462,7 +462,7 @@ def test_end_of_day_skips_empty_session(pipeline, monkeypatch: pytest.MonkeyPatc
 
 
 def test_end_of_day_ignores_index_only_holiday(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(collectors, "fetch_equity_bars", lambda *a, **k: ([], ["AAA", "BBB"]))
+    monkeypatch.setattr(collectors, "fetch_equity_bars", lambda *a, **k: ([], ["AAA", "SPY"]))
     out = handlers.end_of_day({"dates": ["2026-09-07"]})  # Labor Day: VIX prints, stocks don't
     assert out["days"]["2026-09-07"]["bars"] == 0
     assert pipeline["deps"].lake.keys("bars_1m/") == []
@@ -554,10 +554,10 @@ def _minute_bars(symbols: list[str], day: date, per_symbol: int) -> pa.Table:
 def test_token_keeper_flags_missing_partition(pipeline) -> None:
     _before_open_monday(pipeline)
     lk = pipeline["deps"].lake
-    lk.put("bars_1m/dt=2026-09-24/bars.parquet", _minute_bars(["AAA", "BBB"], date(2026, 9, 24), 2))
+    lk.put("bars_1m/dt=2026-09-24/bars.parquet", _minute_bars(["AAA", "SPY"], date(2026, 9, 24), 390))
     with pytest.raises(handlers.DataFreshnessError, match="bars_1m has no partition for 2026-09-25"):
         handlers.token_keeper({})
-    lk.put("bars_1m/dt=2026-09-25/bars.parquet", _minute_bars(["AAA", "BBB"], date(2026, 9, 25), 2))
+    lk.put("bars_1m/dt=2026-09-25/bars.parquet", _minute_bars(["AAA", "SPY"], date(2026, 9, 25), 390))
     assert handlers.token_keeper({})["freshness_problems"] == []
 
 
@@ -626,15 +626,36 @@ def test_daily_history_writes_bars_and_earnings(pipeline) -> None:
     lk, fake = pipeline["deps"].lake, pipeline["fake"]
     daily = lk.get(lake.DAILY_FILE)
     assert daily.schema.equals(lake.DAILY_SCHEMA)
-    assert out["daily_rows"] == daily.num_rows == 5  # 2 days x AAA, BBB + 1 VIX day
+    assert out["daily_rows"] == daily.num_rows == 5  # 2 days x AAA, SPY + 1 VIX day
     assert out["earnings_history"] is True           # first run pulls history
-    assert fake.tools.count("get_earnings_results") == 1   # stocks only (BBB is an ETF)
+    assert fake.tools.count("get_earnings_results") == 1   # stocks only (SPY is an ETF)
     e = lk.get(out["earnings_key"]).to_pylist()
     assert [(r["fiscal_quarter"], r["source"]) for r in e] == [(2, "history"), (3, "calendar")]
 
     fake.tools.clear()
     assert handlers.daily_history({})["earnings_history"] is False
     assert "get_earnings_results" not in fake.tools
+
+
+def test_daily_history_flags_unpublished_bar(pipeline) -> None:
+    # Tuesday 07:00 ET, SPY last traded Monday: Monday's daily bar is required
+    pipeline["now"]["t"] = datetime(2026, 9, 29, 11, 0, tzinfo=UTC)
+    pipeline["fake"].trade_time = "2026-09-28T19:59:59Z"
+    with pytest.raises(handlers.DailyBarsNotPublishedError, match="2026-09-28 not published"):
+        handlers.daily_history({})
+    # everything else was still saved
+    assert pipeline["deps"].lake.get(lake.DAILY_FILE).num_rows == 5
+    assert pipeline["deps"].lake.keys("earnings/dt=2026-09-29/")
+
+
+def test_daily_history_drops_in_progress_session(pipeline) -> None:
+    # Friday 11:00 ET with the market open: Friday's bar is still forming
+    pipeline["now"]["t"] = datetime(2026, 9, 25, 15, 0, tzinfo=UTC)
+    pipeline["fake"].trade_time = "2026-09-25T14:59:00Z"
+    out = handlers.daily_history({})
+    assert out["last_session"] == out["latest_daily_bar"] == "2026-09-24"
+    dates = set(pipeline["deps"].lake.get(lake.DAILY_FILE).column("date").to_pylist())
+    assert dates == {date(2026, 9, 24)}
 
 
 def test_daily_history_refuses_to_shrink(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:

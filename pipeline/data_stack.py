@@ -4,7 +4,7 @@
       ├─ 08:00 daily          → token_keeper   (renew Robinhood session, freshness check)
       ├─ every 5 min, RTH     → collect_quotes (bid/ask snapshots)
       ├─ 16:30 weekdays       → end_of_day     (1-minute bars, merge quotes)
-      ├─ 17:00 weekdays       → daily_history  (official daily bars since 2016, earnings dates)
+      ├─ 07:00 Tue-Sat        → daily_history  (previous session's daily bars since 2016, earnings)
       ├─ 18:00 weekdays       → macro          (FRED, all vintages)
       └─ 07:00 daily          → Cost Explorer: keep the `project` cost-allocation tag active
     S3 (Parquet)  ←→  Glue tables (partition projection)  ←  Athena workgroup `pm`
@@ -193,7 +193,8 @@ class DataPipelineStack(Stack):
                            schedule=cron(minute="30", hour="16", week_day="MON-FRI"),
                            target=invoke(end_of_day, Duration.hours(2)))
         scheduler.Schedule(self, "DailyHistorySchedule", schedule_name="pm-daily-history",
-                           schedule=cron(minute="0", hour="17", week_day="MON-FRI"),
+                           # next morning: a day's daily bar is published after 17:00 ET
+                           schedule=cron(minute="0", hour="7", week_day="TUE-SAT"),
                            target=invoke(daily_history, Duration.hours(2)))
         scheduler.Schedule(self, "MacroSchedule", schedule_name="pm-macro",
                            schedule=cron(minute="0", hour="18", week_day="MON-FRI"),

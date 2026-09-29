@@ -95,6 +95,8 @@ def test_schedules_run_in_new_york_time(template: Template) -> None:
         assert props["ScheduleExpressionTimezone"] == "America/New_York"
     assert by_name["pm-collect-quotes"]["ScheduleExpression"] == "cron(0/5 9-16 ? * MON-FRI *)"
     assert by_name["pm-end-of-day"]["ScheduleExpression"] == "cron(30 16 ? * MON-FRI *)"
+    # daily bars are published after the evening: collect them the next morning
+    assert by_name["pm-daily-history"]["ScheduleExpression"] == "cron(0 7 ? * TUE-SAT *)"
 
 
 def test_lambdas_are_arm64_python313(template: Template) -> None:

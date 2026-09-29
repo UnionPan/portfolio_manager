@@ -10,7 +10,8 @@ EventBridge Scheduler (America/New_York)
                                        session landed and is complete
   every 5 min, RTH     collect_quotes  bid/ask/last for the universe
   16:30 weekdays       end_of_day      1-minute bars (stocks, ETFs, VIX/SPX/NDX); merge quotes; universe
-  17:00 weekdays       daily_history   official daily bars since 2016 (rewritten); earnings snapshot
+  07:00 Tue-Sat        daily_history   official daily bars since 2016 through the previous session
+                                       (rewritten); earnings snapshot
   18:00 weekdays       macro           FRED series with every vintage
           |
           v
@@ -57,7 +58,10 @@ The last minute's close is also not the official close (the closing auction prin
 Use minute bars for intraday prices and `bars_1d` for daily closes and volume.
 
 **`bars_1d`**: official daily bars for every name since 2016-01-04: the closing-auction close and consolidated volume (they match the exchanges' figures exactly), split-adjusted.
-The whole table is re-fetched and rewritten every night, so a future split is applied to the full history automatically.
+The whole table is re-fetched and rewritten every morning, so a future split is applied to the full history automatically.
+It runs at 07:00 ET the next morning because Robinhood publishes a day's daily bar some time after that evening (it was still missing at 17:00).
+If the previous session's bar is still missing at 07:00, the job saves everything else and fails with `DailyBarsNotPublishedError`; re-invoke `pm-daily-history` later that morning.
+A bar for a session still in progress is never stored.
 Index rows (VIX, SPX, NDX) are unadjusted values with `volume = 0`.
 The job refuses to replace the table with one under 90% of its previous size, so a partial response from Robinhood can never truncate the history.
 
