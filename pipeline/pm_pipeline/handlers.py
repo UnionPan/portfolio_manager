@@ -386,9 +386,10 @@ def macro(event: dict | None, context: Any = None) -> dict[str, Any]:
     written, failed = {}, {}
     for series_id in event.get("series") or list(fred.SERIES):
         try:
-            rows = fred.fetch_series(series_id, key, ingested_at=now)
-            d.lake.put(f"{lake.MACRO}/{series_id}.parquet", lake.to_table(rows, lake.MACRO_SCHEMA))
-            written[series_id] = len(rows)
+            table = fred.fetch_series(series_id, key, ingested_at=now)
+            d.lake.put(f"{lake.MACRO}/{series_id}.parquet", table)
+            written[series_id] = table.num_rows
+            del table  # the weekly-revised indexes run to 400k rows
         except Exception as e:  # keep going; report every failure at the end
             failed[series_id] = str(e)[:200]
     result = {"written": written, "failed": failed}

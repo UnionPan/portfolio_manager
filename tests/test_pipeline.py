@@ -371,8 +371,11 @@ def test_fred_maps_missing_values_and_paginates() -> None:
         _obs("2026-01-02", ".", "2026-01-03", "9999-12-31"),
         _obs("2026-01-05", "2", "2026-01-06", "2026-02-01"),
     ]}, page=2)
-    rows = fred.fetch_series("DGS10", "k", transport=transport)
+    table = fred.fetch_series("DGS10", "k", transport=transport)
+    assert table.schema.equals(lake.MACRO_SCHEMA)
+    rows = table.to_pylist()
     assert [r["value"] for r in rows] == [1.5, None, 2.0]
+    assert {r["series_id"] for r in rows} == {"DGS10"}
     assert rows[2]["realtime_end"] == date(2026, 2, 1)
     assert any("offset=2" in u for u in seen)
 
@@ -388,7 +391,7 @@ def test_fred_windows_stay_under_vintage_limit(monkeypatch: pytest.MonkeyPatch) 
         "2026-01-08": [_obs("2026-01-01", "1", "2026-01-08", "2026-01-08"),
                        _obs("2026-01-01", "1.1", "2026-01-09", "9999-12-31")],
     })
-    rows = fred.fetch_series("VIXCLS", "k", transport=transport)
+    rows = fred.fetch_series("VIXCLS", "k", transport=transport).to_pylist()
     assert [(r["value"], r["realtime_start"], r["realtime_end"]) for r in rows] == [
         (1.0, date(2026, 1, 2), date(2026, 1, 8)),
         (1.1, date(2026, 1, 9), date(9999, 12, 31)),
@@ -401,6 +404,32 @@ def test_fred_error_never_leaks_key() -> None:
     with pytest.raises(fred.FredError) as e:
         fred.fetch_series("X", "secret-key", transport=lambda *a: (400, {}, b"bad series"))
     assert "secret-key" not in str(e.value)
+
+
+def test_fred_retries_bad_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(fred, "_sleep", sleeps.append)
+    ok, _ = _fred_transport(["2026-01-02"], {"2026-01-02": [
+        _obs("2026-01-01", "1", "2026-01-02", "9999-12-31")]})
+    flaky = iter([(502, {}, b"Bad Gateway"), TimeoutError("read timed out")])
+
+    def transport(method, url, headers, body):
+        nxt = next(flaky, None)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt if nxt else ok(method, url, headers, body)
+
+    assert fred.fetch_series("VXNCLS", "k", transport=transport).num_rows == 1
+    assert sleeps == [2, 4]
+
+    monkeypatch.setattr(fred, "RETRIES", 2)
+    with pytest.raises(fred.FredError, match="HTTP 502 after 3 tries"):
+        fred.fetch_series("VXNCLS", "k", transport=lambda *a: (502, {}, b"Bad Gateway"))
+
+
+def test_fred_rows_share_date_objects() -> None:
+    # 400k-row weekly indexes: parsed dates are cached so repeated vintages share objects
+    assert fred._date("2026-01-02") is fred._date("2026-01-02")
 
 
 # ---------------------------------------------------------------------- #
@@ -681,9 +710,10 @@ def test_macro_writes_series_and_reports_failures(pipeline, monkeypatch: pytest.
     def fake_fetch(series_id, key, ingested_at=None, **kw):
         if series_id == "BAD":
             raise fred.FredError("BAD: HTTP 400")
-        return [{"series_id": series_id, "date": date(2026, 1, 1), "value": 1.0,
-                 "realtime_start": date(2026, 1, 2), "realtime_end": date(9999, 12, 31),
-                 "ingested_at": ingested_at}]
+        return lake.to_table([{"series_id": series_id, "date": date(2026, 1, 1), "value": 1.0,
+                               "realtime_start": date(2026, 1, 2),
+                               "realtime_end": date(9999, 12, 31), "ingested_at": ingested_at}],
+                             lake.MACRO_SCHEMA)
 
     monkeypatch.setattr(fred, "fetch_series", fake_fetch)
     assert handlers.macro({"series": ["VIXCLS"]})["written"] == {"VIXCLS": 1}

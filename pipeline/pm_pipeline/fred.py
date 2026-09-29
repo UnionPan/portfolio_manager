@@ -9,11 +9,16 @@ window during which that value was the published one, so a backtest can ask
 from __future__ import annotations
 
 import json
+import time
 import urllib.parse
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 
-from pm_pipeline.robinhood import Transport, urllib_transport
+import pyarrow as pa
+
+from pm_pipeline.lake import MACRO_SCHEMA
+from pm_pipeline.robinhood import TRANSIENT_ERRORS, Transport, urllib_transport
 
 BASE = "https://api.stlouisfed.org/fred"
 PAGE = 100_000        # FRED's maximum page size
@@ -49,19 +54,36 @@ class FredError(RuntimeError):
     pass
 
 
+RETRIES = 3                  # FRED returns occasional 502s; retry each request
+RETRY_STATUSES = (429, 500, 502, 503, 504)
+_sleep = time.sleep          # tests replace this
+
+
+@lru_cache(maxsize=65_536)
 def _date(s: str) -> date | None:
-    # FRED's open-ended vintage end is 9999-12-31, which Athena/Arrow handle fine
+    # Cached: the same vintage dates repeat across hundreds of thousands of rows
+    # (weekly indexes like NFCI revise their whole history every week).
+    # FRED's open-ended vintage end is 9999-12-31, which Athena/Arrow handle fine.
     return date.fromisoformat(s) if s else None
 
 
 def _get(path: str, params: dict[str, Any], series_id: str,
          transport: Transport) -> dict[str, Any]:
     qs = urllib.parse.urlencode({**params, "file_type": "json"})
-    status, _, raw = transport("GET", f"{BASE}/{path}?{qs}", {"Accept": "application/json"}, None)
-    if status != 200:
-        # never echo the URL: it carries the API key
-        raise FredError(f"{series_id}: HTTP {status}: {raw[:200]!r}")
-    return json.loads(raw)
+    for attempt in range(RETRIES + 1):
+        try:
+            status, _, raw = transport("GET", f"{BASE}/{path}?{qs}",
+                                       {"Accept": "application/json"}, None)
+        except TRANSIENT_ERRORS as e:
+            status, raw = 0, repr(e).encode()
+        if status == 200:
+            return json.loads(raw)
+        if status not in (0, *RETRY_STATUSES) or attempt == RETRIES:
+            # never echo the URL: it carries the API key
+            raise FredError(f"{series_id}: HTTP {status or 'error'} after {attempt + 1} "
+                            f"tries: {raw[:200]!r}")
+        _sleep(2 ** (attempt + 1))
+    raise AssertionError("unreachable")
 
 
 def vintage_dates(series_id: str, api_key: str,
@@ -87,28 +109,32 @@ def _windows(vintages: list[date], per_window: int) -> list[tuple[date, date]]:
     return list(zip(starts, ends, strict=True))
 
 
-def _merge_split_periods(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+# (date, value, realtime_start, realtime_end): tuples keep 400k-row series small
+Row = tuple[date, float | None, date, date]
+
+
+def _merge_split_periods(rows: list[Row]) -> list[Row]:
     """Windows clip each value's real-time period at their edges; join the pieces."""
-    rows.sort(key=lambda r: (r["date"], r["realtime_start"]))
-    merged: list[dict[str, Any]] = []
+    rows.sort(key=lambda r: (r[0], r[2]))
+    merged: list[Row] = []
     for r in rows:
         prev = merged[-1] if merged else None
-        if (prev and prev["date"] == r["date"] and prev["value"] == r["value"]
-                and prev["realtime_end"] >= r["realtime_start"] - timedelta(days=1)):
-            prev["realtime_end"] = max(prev["realtime_end"], r["realtime_end"])
+        if (prev and prev[0] == r[0] and prev[1] == r[1]
+                and prev[3] >= r[2] - timedelta(days=1)):
+            merged[-1] = (prev[0], prev[1], prev[2], max(prev[3], r[3]))
         else:
-            merged.append(dict(r))
+            merged.append(r)
     return merged
 
 
 def fetch_series(series_id: str, api_key: str, observation_start: str = "2000-01-01",
                  transport: Transport = urllib_transport,
-                 ingested_at: datetime | None = None) -> list[dict[str, Any]]:
+                 ingested_at: datetime | None = None) -> pa.Table:
     """All observations since `observation_start`, each with the real-time
-    period during which that value was the published one."""
+    period during which that value was the published one (MACRO_SCHEMA)."""
     ingested_at = ingested_at or datetime.now(UTC)
     windows = _windows(vintage_dates(series_id, api_key, transport), MAX_VINTAGES)
-    rows: list[dict[str, Any]] = []
+    rows: list[Row] = []
     for rt_start, rt_end in windows:
         offset = 0
         while True:
@@ -119,16 +145,22 @@ def fetch_series(series_id: str, api_key: str, observation_start: str = "2000-01
                 "limit": PAGE, "offset": offset,
             }, series_id, transport)
             obs = body.get("observations", [])
-            for o in obs:
-                rows.append({
-                    "series_id": series_id,
-                    "date": _date(o["date"]),
-                    "value": None if o["value"] in (".", "") else float(o["value"]),
-                    "realtime_start": _date(o["realtime_start"]),
-                    "realtime_end": _date(o["realtime_end"]),
-                    "ingested_at": ingested_at,
-                })
+            rows.extend(
+                (_date(o["date"]), None if o["value"] in (".", "") else float(o["value"]),
+                 _date(o["realtime_start"]), _date(o["realtime_end"]))
+                for o in obs)
             offset += len(obs)
             if not obs or offset >= int(body.get("count", 0)):
                 break
-    return _merge_split_periods(rows)
+    merged = _merge_split_periods(rows)
+    del rows
+    n = len(merged)
+    cols = list(zip(*merged, strict=True)) if merged else [[], [], [], []]
+    return pa.table({
+        "series_id": pa.array([series_id] * n, pa.string()),
+        "date": pa.array(cols[0], pa.date32()),
+        "value": pa.array(cols[1], pa.float64()),
+        "realtime_start": pa.array(cols[2], pa.date32()),
+        "realtime_end": pa.array(cols[3], pa.date32()),
+        "ingested_at": pa.array([ingested_at] * n, MACRO_SCHEMA.field("ingested_at").type),
+    }, schema=MACRO_SCHEMA)

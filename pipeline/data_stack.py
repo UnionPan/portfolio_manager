@@ -161,8 +161,10 @@ class DataPipelineStack(Stack):
             retries=1, max_age=Duration.hours(2),
             description="Official daily bars since 2016 (rewritten nightly) and earnings dates")
         macro = function(
-            "macro", "macro", memory=512, timeout=Duration.minutes(10),
-            retries=1, max_age=Duration.hours(2),
+            # 1 GB: NFCI/STLFSI4 carry ~400k/250k vintage rows. No whole-job retry:
+            # each FRED request is retried inside the job instead.
+            "macro", "macro", memory=1024, timeout=Duration.minutes(15),
+            retries=0, max_age=Duration.hours(2),
             description="FRED series with all vintages")
 
         bucket.grant_read(token_keeper)
