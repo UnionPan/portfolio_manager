@@ -151,6 +151,22 @@ def test_macro_point_in_time(lake_env) -> None:
     assert store.macro("CPI", as_of="2026-01-01", con=con).empty
 
 
+def test_local_queries_need_no_aws(lake_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An expired AWS login must not break queries over the local mirror."""
+    store.sync(["bars_1m"], cfg=lake_env["cfg"])
+    monkeypatch.setenv("PM_LAKE_DIR", str(lake_env["cfg"].local_dir))
+
+    def no_aws(*a, **k):
+        raise AssertionError("local query touched AWS")
+
+    monkeypatch.setattr(store, "_stack_outputs", no_aws)
+    store.config.cache_clear()
+    monkeypatch.delenv("PM_LAKE_BUCKET", raising=False)
+    assert len(store.bars("AAA")) == 5
+    assert store.last_updated() is not None
+    store.config.cache_clear()
+
+
 def test_missing_table_has_clear_error(tmp_path: Path) -> None:
     cfg = store.LakeConfig(bucket="unused", local_dir=tmp_path / "empty")
     with pytest.raises(store.LakeError, match="sync"):

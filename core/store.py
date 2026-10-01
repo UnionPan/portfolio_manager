@@ -73,6 +73,15 @@ class LakeConfig:
         return boto3.Session(profile_name=self.profile, region_name=self.region)
 
 
+def local_dir() -> Path:
+    """Where the local mirror lives (PM_LAKE_DIR, default data/lake/).
+    Needs no AWS access, so local queries work offline or with an expired login."""
+    from dotenv import load_dotenv
+
+    load_dotenv(PROJECT_ROOT / ".env")
+    return Path(os.getenv("PM_LAKE_DIR", PROJECT_ROOT / "data" / "lake"))
+
+
 @lru_cache(maxsize=1)
 def config() -> LakeConfig:
     """Resolve where the lake lives: env vars first, then the stack's outputs."""
@@ -100,6 +109,9 @@ def _stack_outputs(profile: str | None, region: str) -> dict[str, str]:
     try:
         stack = cf.describe_stacks(StackName=STACK_NAME)["Stacks"][0]
     except Exception as e:
+        if "expired" in str(e).lower():
+            raise LakeError("Your AWS login has expired: run `aws login`, then retry. "
+                            "(Local queries via store.duck() / store.bars() still work.)") from e
         raise LakeError(
             f"Could not read the {STACK_NAME} stack ({e}). Deploy pipeline/ or set "
             "PM_LAKE_BUCKET / PM_LAKE_DATABASE / PM_LAKE_WORKGROUP in .env."
@@ -254,14 +266,15 @@ def sync(tables: Iterable[str] = TABLES, *, since: str | date | None = None,
 
 def duck(cfg: LakeConfig | None = None, *, database: str = ":memory:") -> Any:
     """A DuckDB connection with a view per table over the local mirror.
-    Session time zone is UTC, so timestamps come back as UTC."""
+    Session time zone is UTC, so timestamps come back as UTC. Reads only local
+    files: no AWS credentials needed."""
     import duckdb
 
-    cfg = cfg or config()
+    base = cfg.local_dir if cfg else local_dir()
     con = duckdb.connect(database)
     con.execute("SET TimeZone = 'UTC'")
     for table in TABLES:
-        root = cfg.local_dir / table
+        root = base / table
         if not root.exists() or not any(root.rglob("*.parquet")):
             continue
         if table in PARTITIONED:
@@ -393,8 +406,7 @@ def universe(*, con: Any = None) -> pd.DataFrame:
 
 def last_updated(cfg: LakeConfig | None = None) -> datetime | None:
     """Newest file time in the local mirror (UTC), or None if it is empty."""
-    cfg = cfg or config()
-    files = list(cfg.local_dir.rglob("*.parquet"))
+    files = list((cfg.local_dir if cfg else local_dir()).rglob("*.parquet"))
     if not files:
         return None
     return datetime.fromtimestamp(max(f.stat().st_mtime for f in files), tz=UTC)
