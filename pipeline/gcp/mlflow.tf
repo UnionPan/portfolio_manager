@@ -81,11 +81,17 @@ resource "google_cloud_run_v2_service" "mlflow" {
       }
       resources {
         limits = {
-          cpu    = "1"
-          memory = "1Gi"
+          cpu = "1"
+          # MLflow 3 loads its whole library per worker; 1 GiB with 2 workers was
+          # killed for out-of-memory under a single client's logging burst.
+          memory = "2Gi"
         }
         cpu_idle          = true # CPU billed only while serving requests
         startup_cpu_boost = true
+      }
+      env {
+        name  = "MLFLOW_WORKERS"
+        value = "1" # uvicorn serves concurrent requests asynchronously in one worker
       }
       env {
         name  = "MLFLOW_ARTIFACT_ROOT"
