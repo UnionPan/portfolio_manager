@@ -228,3 +228,21 @@ terraform init && terraform plan && terraform apply
 
 BigQuery schemas are generated from `pipeline/pm_pipeline/lake.py`: after changing a Parquet schema, run `python pipeline/gcp/schemas.py` and apply (a test fails if they drift).
 A new table needs its prefix added in three places: `MIRRORED_TABLES` in `pipeline/data_stack.py` (the AWS role), `local.tables` in `pipeline/gcp/main.tf`, and `TABLES` in `scripts/check_mirror.py`.
+
+## MLflow (experiment tracking and model registry)
+
+MLflow runs on Cloud Run in the GCP project (`pipeline/gcp/mlflow.tf`, image built from `pipeline/gcp/mlflow/`).
+
+```
+you / pipeline jobs --(Google identity)--> Cloud Run "mlflow" (scales to zero, max 2 instances)
+                                             |-- runs, metrics, registry --> Postgres (Neon free tier)
+you / pipeline jobs --(Google credentials)--> gs://portfolio-manager-lake-mlflow (model files, direct)
+```
+
+- **Access:** only Google identities with `roles/run.invoker` (you, as project owner) can reach it; there is no public access. MLflow also rejects any Host header other than its own Cloud Run hostnames and the local proxy.
+- **Open the UI:** `gcloud run services proxy mlflow --region=us-central1 --project=portfolio-manager-lake --port=5055`, then http://127.0.0.1:5055. From Python: `mlflow.set_tracking_uri("http://127.0.0.1:5055")` while the proxy runs.
+- **Model files** go straight from the client to GCS (`--no-serve-artifacts`), so large checkpoints never pass through Cloud Run's request size limit. Clients therefore need Google credentials that can write the bucket: in this repo, `GOOGLE_APPLICATION_CREDENTIALS` in `.env` points at a personal-account credential file kept separate from any other (e.g. NYU) credentials:
+  `CLOUDSDK_CONFIG=$HOME/.config/gcloud-pm gcloud auth application-default login`.
+- **Database:** the Postgres connection string exists only in Secret Manager (`mlflow-db-uri`); the server reads the latest version at start. To rotate the password or move to Cloud SQL: `gcloud secrets versions add mlflow-db-uri --data-file=- --project=portfolio-manager-lake`, then redeploy (or wait for the next cold start). Moving data: `pg_dump` / `pg_restore`.
+- **Upgrading MLflow:** change the version in `pipeline/gcp/mlflow/Dockerfile`, build with a new tag (`gcloud builds submit pipeline/gcp/mlflow --region=us-central1 --tag=us-central1-docker.pkg.dev/portfolio-manager-lake/containers/mlflow-server:<version>-r1`), set `mlflow_image_tag`, and `terraform apply`.
+- **Cost:** $0 when idle (Cloud Run scales to zero; Neon's free plan sleeps after 5 minutes). Expect a few seconds' delay on the first request after idling.
