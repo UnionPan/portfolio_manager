@@ -148,8 +148,14 @@ def test_gcp_mirror_role_is_read_only_and_trusts_one_google_identity(template: T
     assert actions == {"s3:ListBucket", "s3:GetBucketLocation", "s3:GetObject"}
 
 
-def test_lambda_bundle_excludes_terraform() -> None:
-    import inspect
-
-    import data_stack
-    assert '"gcp"' in inspect.getsource(data_stack.DataPipelineStack)
+def test_lambda_bundle_holds_only_the_collectors(tmp_path: Path) -> None:
+    app = cdk.App(outdir=str(tmp_path))
+    DataPipelineStack(app, "Bundle", alert_email=EMAIL,
+                      env=cdk.Environment(account="123456789012", region="us-east-1"))
+    app.synth()
+    bundles = [d for d in tmp_path.glob("asset.*") if (d / "pm_pipeline").is_dir()]
+    assert bundles
+    for bundle in bundles:
+        top = {p.name for p in bundle.iterdir()}
+        assert "pm_pipeline" in top and "universe.csv" in top
+        assert not top & {"gcp", "vol_pipeline", "cdk.out", "app.py", "data_stack.py"}

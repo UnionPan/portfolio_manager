@@ -61,6 +61,12 @@ pipeline = [
     "aws-cdk-lib>=2.200",
     "constructs>=10.0",
 ]
+# ML pipeline on GCP (pipeline/vol_pipeline): MLflow client + BigQuery/GCS.
+ml = [
+    "mlflow==3.16.1",                          # must match the tracking server (pipeline/gcp/mlflow)
+    "google-cloud-bigquery[bqstorage]>=3.25",
+    "google-cloud-storage>=2.16",
+]
 dev = [
     "pytest>=8.2",
     "moto[s3,ssm]>=5.0",        # offline AWS for pipeline + store tests

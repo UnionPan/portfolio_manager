@@ -1,0 +1,11 @@
+# `gcloud builds submit .` from the repo root uploads only what the
+# vol-pipeline image needs (pipeline/vol_pipeline/Dockerfile).
+/*
+!/core/
+/core/*
+!/core/__init__.py
+!/core/volmodels.py
+!/pipeline/
+/pipeline/*
+!/pipeline/vol_pipeline/
+**/__pycache__/

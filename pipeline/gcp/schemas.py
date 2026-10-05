@@ -1,11 +1,12 @@
-"""Generate BigQuery schemas for the GCP mirror from the pipeline's Parquet schemas.
+"""Generate BigQuery schemas for the GCP tables from the pipelines' Parquet schemas.
 
     python pipeline/gcp/schemas.py        # rewrites pipeline/gcp/schemas/*.json
 
 The AWS collectors write Parquet with the pyarrow schemas in
-pm_pipeline/lake.py; BigQuery reads the same files, so its table schemas are
-derived from them rather than maintained by hand. A test fails if the JSON
-files drift from lake.py.
+pm_pipeline/lake.py, and the forecast job with the one in
+vol_pipeline/settings.py; BigQuery reads the same files, so its table
+schemas are derived from them rather than maintained by hand. A test fails
+if the JSON files drift from the code.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from pm_pipeline import lake  # noqa: E402
+from vol_pipeline import settings as ml  # noqa: E402
 
 OUT = HERE / "schemas"
 
@@ -49,15 +51,15 @@ def bq_schema(schema: pa.Schema) -> list[dict[str, str]]:
 
 
 def render() -> dict[str, str]:
-    return {name: json.dumps(bq_schema(schema), indent=2) + "\n"
-            for name, schema in lake.SCHEMAS.items()}
+    tables = {**lake.SCHEMAS, "forecasts": ml.FORECASTS_SCHEMA}
+    return {name: json.dumps(bq_schema(schema), indent=2) + "\n" for name, schema in tables.items()}
 
 
 def main() -> None:
     OUT.mkdir(exist_ok=True)
     for name, text in render().items():
         (OUT / f"{name}.json").write_text(text)
-    print(f"wrote {len(lake.SCHEMAS)} schemas to {OUT}")
+    print(f"wrote {len(render())} schemas to {OUT}")
 
 
 if __name__ == "__main__":

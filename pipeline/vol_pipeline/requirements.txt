@@ -1,0 +1,11 @@
+# The vol-pipeline job image (Dockerfile). Pinned to the versions in uv.lock, so a
+# model trained on a laptop loads with the same libraries in Cloud Run.
+mlflow-skinny==3.16.1
+numpy==2.4.6
+pandas==3.0.3
+pyarrow==24.0.0
+matplotlib==3.10.9
+google-cloud-bigquery[bqstorage]==3.46.1
+google-cloud-storage==3.16.0
+google-auth==2.60.0
+requests==2.34.2

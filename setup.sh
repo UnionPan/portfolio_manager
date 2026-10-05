@@ -11,13 +11,13 @@ cd "$(dirname "$0")"
 
 echo "==> Installing Python environment and dependencies"
 if command -v uv >/dev/null 2>&1; then
-  uv sync --extra dev --extra pipeline
+  uv sync --extra dev --extra pipeline --extra ml
   PM=".venv/bin/portfolio-manager"
 else
   echo "    uv not found; falling back to python venv + pip"
   python3 -m venv .venv
   .venv/bin/pip install --upgrade pip
-  .venv/bin/pip install -e ".[dev,pipeline]"
+  .venv/bin/pip install -e ".[dev,pipeline,ml]"
   PM=".venv/bin/portfolio-manager"
 fi
 

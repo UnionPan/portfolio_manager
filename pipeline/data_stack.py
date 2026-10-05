@@ -118,7 +118,7 @@ class DataPipelineStack(Stack):
         layer = lambda_.LayerVersion.from_layer_version_arn(
             self, "SdkPandas", ssm.StringParameter.value_for_string_parameter(self, SDK_PANDAS_LAYER))
         code = lambda_.Code.from_asset(str(PIPELINE_DIR), exclude=[
-            "cdk.out", "cdk.json", "app.py", "data_stack.py", "README.md", "gcp",
+            "cdk.out", "cdk.json", "app.py", "data_stack.py", "README.md", "gcp", "vol_pipeline",
             "**/__pycache__", "*.pyc",
         ])
         def param_arn(name: str) -> str:
