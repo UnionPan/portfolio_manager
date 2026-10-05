@@ -94,6 +94,22 @@ resource "google_cloud_run_v2_service" "mlflow" {
         value = "1" # uvicorn serves concurrent requests asynchronously in one worker
       }
       env {
+        # By default the server also starts 8 background processes (~300 MB each) for
+        # GenAI jobs (LLM judges, online scoring), which we don't use. They kept the
+        # instance at ~95% of its memory, and on Cloud Run's throttled idle CPU, runs/search
+        # and the UI's graphql calls hung until the 300 s request timeout.
+        name  = "MLFLOW_SERVER_ENABLE_JOB_EXECUTION"
+        value = "false"
+      }
+      env {
+        name  = "MLFLOW_DISABLE_TELEMETRY" # no usage data leaves the server
+        value = "true"
+      }
+      env {
+        name  = "GIT_PYTHON_REFRESH" # the image has no git; skip the warning on every lookup
+        value = "quiet"
+      }
+      env {
         name  = "MLFLOW_ARTIFACT_ROOT"
         value = "gs://${google_storage_bucket.mlflow.name}/artifacts"
       }
