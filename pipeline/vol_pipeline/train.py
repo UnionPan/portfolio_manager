@@ -119,6 +119,7 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settin
                           description="Walk-forward comparison of EWMA and HAR poolings, "
                                       "then a refit of the best HAR on all data.") as parent:
         mlflow.set_tags(tracking.context_tags())
+        _log_code()
         mlflow.log_params({
             "horizon": settings.HORIZON, "eval_start": eval_start, "refit_every": STEP,
             "data_start": ds["date"].min().date(), "data_end": data_end,
@@ -176,6 +177,20 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settin
         return Result(parent.info.run_id, scores, winner, version, promoted)
 
 
+def _log_code() -> None:
+    """Snapshot this run's code under Artifacts -> code/ (the git tag alone misses
+    uncommitted changes in laptop runs)."""
+    import mlflow
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, files in {"vol_pipeline": sorted(Path(__file__).parent.glob("*.py")),
+                            "core": [Path(vm.__file__)]}.items():
+            (Path(tmp) / name).mkdir()
+            for f in files:
+                shutil.copy(f, Path(tmp) / name / f.name)
+        mlflow.log_artifacts(tmp, "code")
+
+
 def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, winner: str, best: float,
                       base: float, eval_start: str, data_end: str) -> str:
     import mlflow
@@ -195,6 +210,8 @@ def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, winn
         symbol = "SPY" if "SPY" in set(daily["symbol"]) else daily["symbol"].value_counts().idxmax()
         example = daily[daily["symbol"] == symbol].tail(40).reset_index(drop=True)
         signature = infer_signature(example, vm.forecast_latest(fit, example, settings.HORIZON))
+        if signature.inputs.input_names() != list(example.columns):  # MLflow falls back to "any" on errors
+            raise RuntimeError(f"could not infer the model signature: {signature}")
         info = mlflow.pyfunc.log_model(
             name="model",
             python_model=str(here / "vol_model.py"),

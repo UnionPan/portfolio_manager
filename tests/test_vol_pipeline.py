@@ -76,10 +76,15 @@ def test_train_then_forecast(lake: tuple[pd.DataFrame, pd.DataFrame], tracking: 
     assert sorted(m.step for m in history) == list(range(2020, 2023))
     artifacts = {a.path for a in tracking.list_artifacts(result.run_id, "plots")}
     assert artifacts == {"plots/qlike_by_sector.png", "plots/forecast_vs_realized.png"}
+    code = {a.path for a in tracking.list_artifacts(result.run_id, "code/vol_pipeline")}
+    assert "code/vol_pipeline/train.py" in code
+    assert [a.path for a in tracking.list_artifacts(result.run_id, "code/core")] == ["code/core/volmodels.py"]
 
     # the registry: a version with its scores, and the alias on it
     mv = tracking.get_model_version_by_alias(settings.MODEL_NAME, settings.CHAMPION)
     assert str(mv.version) == "1" and mv.tags["pooling"] in {"stock", "shrunk", "sector"}
+    signature = mlflow.models.get_model_info(f"models:/{settings.MODEL_NAME}/1").signature
+    assert signature.inputs.input_names() == ["symbol", "date", "open", "high", "low", "close", "volume"]
 
     out = tmp_path / "forecasts"
     frame = forecast.run(daily, out=str(out))

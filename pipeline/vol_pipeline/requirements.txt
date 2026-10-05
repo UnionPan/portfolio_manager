@@ -4,6 +4,7 @@ mlflow-skinny==3.16.1
 numpy==2.4.6
 pandas==3.0.3
 pyarrow==24.0.0
+scipy==1.17.1  # mlflow-skinny needs it to infer model signatures
 matplotlib==3.10.9
 google-cloud-bigquery[bqstorage]==3.46.1
 google-cloud-storage==3.16.0
