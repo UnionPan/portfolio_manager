@@ -82,8 +82,8 @@ resource "google_cloud_run_v2_service" "mlflow" {
       resources {
         limits = {
           cpu = "1"
-          # MLflow 3 loads its whole library per worker; 1 GiB with 2 workers was
-          # killed for out-of-memory under a single client's logging burst.
+          # ~550 MB in use with GenAI job execution off (it was ~1.9 GB with it on,
+          # which is what got 1 GiB instances killed for out-of-memory).
           memory = "2Gi"
         }
         cpu_idle          = true # CPU billed only while serving requests

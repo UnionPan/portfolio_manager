@@ -246,3 +246,7 @@ you / pipeline jobs --(Google credentials)--> gs://portfolio-manager-lake-mlflow
 - **Database:** the Postgres connection string exists only in Secret Manager (`mlflow-db-uri`); the server reads the latest version at start. To rotate the password or move to Cloud SQL: `gcloud secrets versions add mlflow-db-uri --data-file=- --project=portfolio-manager-lake`, then redeploy (or wait for the next cold start). Moving data: `pg_dump` / `pg_restore`.
 - **Upgrading MLflow:** change the version in `pipeline/gcp/mlflow/Dockerfile`, build with a new tag (`gcloud builds submit pipeline/gcp/mlflow --region=us-central1 --tag=us-central1-docker.pkg.dev/portfolio-manager-lake/containers/mlflow-server:<version>-r1`), set `mlflow_image_tag`, and `terraform apply`.
 - **Cost:** $0 when idle (Cloud Run scales to zero; Neon's free plan sleeps after 5 minutes). Expect a few seconds' delay on the first request after idling.
+- **Background workers are off:** by default the MLflow 3 server also starts 8 processes for GenAI jobs (LLM judges, online scoring), about 300 MB each.
+  They kept the instance near its memory limit and, with Cloud Run's throttled idle CPU, made `runs/search` and the UI's graphql calls hang until the 300 s timeout.
+  `MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false` turns them off; `MLFLOW_DISABLE_TELEMETRY=true` stops usage data leaving the server.
+- **What uses it:** the volatility-forecast jobs; see `ml-pipeline.md`.

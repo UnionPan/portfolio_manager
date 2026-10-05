@@ -1,0 +1,133 @@
+# ML pipeline: volatility forecasts on GCP
+
+The data stays on AWS (collectors, S3, Athena; see `data-pipeline.md`).
+A daily copy lands in GCP, and everything ML happens there.
+
+```
+AWS lake (S3) --daily 12:30 UTC--> gs://portfolio-manager-lake-mirror --> BigQuery pm_lake.bars_1d
+                                                                              |
+  Cloud Scheduler                                                             |
+    Sat 10:00 ET  --> Cloud Run job vol-train ----------- reads --------------+
+                        walk-forward EWMA vs HAR, log to MLflow,             |
+                        register vol-har vN, move @champion if it beats EWMA |
+    Tue-Sat 09:00 ET --> Cloud Run job vol-forecast ----- reads --------------+
+                        load vol-har@champion, forecast every symbol
+                        --> gs://portfolio-manager-lake-ml/forecasts/dt=<session>/forecasts.parquet
+                        --> BigQuery pm_ml.forecasts
+
+  MLflow (Cloud Run "mlflow" + Neon Postgres + gs://portfolio-manager-lake-mlflow)
+    experiment vol-forecast        one run per training job, a child run per model
+    experiment vol-forecast-daily  one run per forecast job
+    model registry vol-har         every trained version; alias champion = the one in use
+```
+
+Code: `core/volmodels.py` (the math, usable from notebooks) and `pipeline/vol_pipeline/` (the jobs).
+Infrastructure: `pipeline/gcp/ml.tf` (jobs, schedules, bucket, BigQuery table, service accounts, alert).
+
+## The model
+
+- **Target:** total variance over the next 3 trading days (the book rebalances every 2-3 days).
+- **Daily variance:** Garman-Klass from the day's open, high, low and close, plus the squared overnight return.
+- **Unknown days:** a day's variance is NaN when it cannot be measured, and every window touching it is NaN too.
+  That covers zero-volume bars (halts, e.g. NBIS suspended Feb 2022 to Oct 2024), a break of more than a week, bad prints (a high or low more than e times beyond the open-close range, e.g. VRT's $3.7M high on 2020-08-24) and IPO days whose open is the offer price.
+- **Candidates:** EWMA (RiskMetrics, lambda 0.94) as the baseline; HAR (log variance on today, the past week and the past month) fit per stock, per stock shrunk toward its sector, or per sector.
+- **Evaluation:** purged walk-forward from 2020-01-02, refitting every 21 sessions on rows whose 3-day target ends before the test block starts.
+  All candidates are scored with QLIKE on exactly the same rows.
+- **Promotion:** the best HAR is refit on all data and registered as a new version of `vol-har`.
+  The alias `champion` moves to it only if it beats EWMA.
+  Every version stays in the registry with its scores, so rolling back is moving the alias.
+
+First run (data to 2026-10-02, 178 symbols): HAR shrunk QLIKE 0.351 vs EWMA 0.399, 12% better.
+The largest remaining misses are earnings reactions (CRDO, CMG, SWKS) and LCID's 2021 SPAC run.
+An earnings-calendar feature is the obvious next step.
+
+## Watching it
+
+**MLflow UI.** Start the proxy (it attaches your Google login) and open http://127.0.0.1:5055:
+
+```bash
+gcloud run services proxy mlflow --region=us-central1 --project=portfolio-manager-lake --port=5055
+```
+
+- *Experiments -> vol-forecast:* one row per training job (`train-<last session>`); expand it for the four model runs.
+  Select the children and press *Compare* to see QLIKE side by side.
+- *A child run -> Model metrics:* `qlike_by_year` is a chart over years; `qlike_by_sector/...` are per sector.
+- *The parent run -> Artifacts:* `plots/qlike_by_sector.png`, `plots/forecast_vs_realized.png`, `scores.csv`, `coefficients.csv`, and the logged model.
+  `code/` holds the exact code of that run (`vol_pipeline/train.py` and friends, `core/volmodels.py`), including uncommitted changes when it ran from the laptop.
+  Tags say who ran it (`runner`: laptop or cloud-run, `cloud_run_execution`), from which file (`mlflow.source.name`) and which commit.
+- *Models -> vol-har:* every version with its description and tags (pooling, QLIKE, data end); the `@champion` badge marks the one forecasting.
+- *Experiments -> vol-forecast-daily:* one run per day with `forecasts.csv`, the model version used, and any skipped symbols.
+
+**Google Cloud console** (project portfolio-manager-lake):
+
+| What | Where |
+|---|---|
+| Jobs, executions, per-execution logs | [Cloud Run -> Jobs](https://console.cloud.google.com/run/jobs?project=portfolio-manager-lake) |
+| Schedules, last run, "Force run" | [Cloud Scheduler](https://console.cloud.google.com/cloudscheduler?project=portfolio-manager-lake) |
+| Forecast table | [BigQuery](https://console.cloud.google.com/bigquery?project=portfolio-manager-lake) -> pm_ml -> forecasts |
+| Forecast files | [gs://portfolio-manager-lake-ml](https://console.cloud.google.com/storage/browser/portfolio-manager-lake-ml?project=portfolio-manager-lake) |
+| MLflow model files | [gs://portfolio-manager-lake-mlflow](https://console.cloud.google.com/storage/browser/portfolio-manager-lake-mlflow?project=portfolio-manager-lake) |
+| Image builds and images | [Cloud Build](https://console.cloud.google.com/cloud-build/builds;region=us-central1?project=portfolio-manager-lake), [Artifact Registry](https://console.cloud.google.com/artifacts/docker/portfolio-manager-lake/us-central1/containers?project=portfolio-manager-lake) |
+| All job logs | [Logs Explorer](https://console.cloud.google.com/logs/query;query=resource.type%3D%22cloud_run_job%22?project=portfolio-manager-lake) |
+
+**Terminal:**
+
+```bash
+P="--project=portfolio-manager-lake --region=us-central1"
+gcloud run jobs execute vol-forecast $P --wait          # run a job now (vol-train the same way)
+gcloud run jobs executions list --job=vol-forecast $P   # history
+gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="vol-forecast"' \
+  --project=portfolio-manager-lake --limit=30 --format='value(timestamp,textPayload)'
+bq query --project_id=portfolio-manager-lake --nouse_legacy_sql \
+  'SELECT symbol, ROUND(forecast_vol, 3) AS vol, model_version FROM pm_ml.forecasts
+   WHERE dt = (SELECT MAX(dt) FROM pm_ml.forecasts) ORDER BY vol DESC LIMIT 20'
+```
+
+A failed execution (after its one retry) emails yp1170@nyu.edu, the same single address as every other alert.
+
+## Running from the laptop
+
+With the proxy running, the same code logs to the same MLflow server and reads the same BigQuery tables:
+
+```bash
+PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.train                    # registers a version
+PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.train --no-register      # experiment only
+PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.forecast --out ./forecasts   # local files
+```
+
+From a notebook:
+
+```python
+import mlflow
+mlflow.set_tracking_uri("http://127.0.0.1:5055")
+model = mlflow.pyfunc.load_model("models:/vol-har@champion")
+model.predict(daily_bars)   # symbol, date, open, high, low, close, volume -> one row per symbol
+```
+
+Model files are read from GCS with the credentials in `.env` (`GOOGLE_APPLICATION_CREDENTIALS`).
+
+## Changing things
+
+- **Model or job code:** change `core/volmodels.py` or `pipeline/vol_pipeline/`, run `pytest`, commit, then build an image tagged with the commit and point the jobs at it:
+
+  ```bash
+  gcloud builds submit . --config=pipeline/vol_pipeline/cloudbuild.yaml --region=us-central1 \
+    --project=portfolio-manager-lake --substitutions=_TAG=$(git rev-parse --short HEAD)
+  # set vol_pipeline_image_tag in pipeline/gcp/ml.tf to that tag, then:
+  cd pipeline/gcp && export GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token) && terraform apply
+  ```
+
+  Each registered version carries its own copy of `volmodels.py`, so older versions keep predicting the way they were trained.
+- **Forecast columns:** edit `FORECASTS_SCHEMA` in `pipeline/vol_pipeline/settings.py`, run `python pipeline/gcp/schemas.py`, apply.
+- **Roll back the champion:** in the UI (Models -> vol-har -> version -> aliases) or `mlflow.MlflowClient().set_registered_model_alias("vol-har", "champion", "<version>")`.
+- **Schedules:** `local.vol_jobs` in `pipeline/gcp/ml.tf` (cron in America/New_York).
+- **Library versions:** the image installs `pipeline/vol_pipeline/requirements.txt`, pinned to `uv.lock`; keep them in step when upgrading.
+
+## Timing and cost
+
+Cloud Run takes about 2.5 minutes to start a job's container here, whatever the job does (measured with a no-op command; jobs only run on the gen2 environment).
+So a training run takes about 6.5 minutes (2.5 start, 2.5 walk-forward on 2 vCPUs, the rest loading and logging) and a forecast about 3.5 minutes for 15 seconds of work.
+The same training takes about 75 seconds on the laptop.
+
+All of it fits in free tiers at this size: under 30,000 vCPU-seconds of Cloud Run jobs a month (the free tier is 180,000), about 20 MB of BigQuery reads a day, and two of the three free Cloud Scheduler jobs.
+The project's $5 budget alert covers it.
