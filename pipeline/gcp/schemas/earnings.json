@@ -1,0 +1,52 @@
+[
+  {
+    "name": "symbol",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "fiscal_year",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "fiscal_quarter",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "report_date",
+    "type": "DATE",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "timing",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "verified",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "eps_estimate",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "eps_actual",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "source",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "ingested_at",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE"
+  }
+]

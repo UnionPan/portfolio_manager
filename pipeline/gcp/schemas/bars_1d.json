@@ -1,0 +1,57 @@
+[
+  {
+    "name": "symbol",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "date",
+    "type": "DATE",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "open",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "high",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "low",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "close",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "volume",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "asset_class",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "adjustment",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "source",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "ingested_at",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE"
+  }
+]

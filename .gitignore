@@ -84,3 +84,9 @@ app/frontend/tsconfig.tsbuildinfo
 # --- AWS CDK (pipeline/) ---
 pipeline/cdk.out/
 cdk.context.json
+
+# --- Terraform (pipeline/gcp/) ---
+pipeline/gcp/.terraform/
+pipeline/gcp/terraform.tfvars
+*.tfstate
+*.tfstate.*

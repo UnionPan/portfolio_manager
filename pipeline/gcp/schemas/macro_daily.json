@@ -1,0 +1,32 @@
+[
+  {
+    "name": "series_id",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "date",
+    "type": "DATE",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "value",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "realtime_start",
+    "type": "DATE",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "realtime_end",
+    "type": "DATE",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "ingested_at",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE"
+  }
+]

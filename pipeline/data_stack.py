@@ -43,6 +43,8 @@ FRED_KEY_PARAMETER = "/pm/fred/api_key"
 SDK_PANDAS_LAYER = "/aws/service/aws-sdk-pandas/3.17.1/py3.13/arm64/layer-arn"
 PARTITIONS_FROM = "2016-01-01"   # earliest `dt` Athena will consider (room for backfills)
 MONTHLY_BUDGET_USD = 10
+# Tables copied to the GCP mirror (everything except Athena's scratch results)
+MIRRORED_TABLES = ("bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe")
 
 # (name, type) per table; `dt` partitions are added by projection.
 BARS_COLUMNS = [
@@ -78,7 +80,8 @@ UNIVERSE_COLUMNS = [
 
 
 class DataPipelineStack(Stack):
-    def __init__(self, scope: Construct, construct_id: str, *, alert_email: str, **kwargs) -> None:
+    def __init__(self, scope: Construct, construct_id: str, *, alert_email: str,
+                 gcp_transfer_subject_id: str | None = None, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
         # ---- Storage ---------------------------------------------------- #
@@ -115,7 +118,7 @@ class DataPipelineStack(Stack):
         layer = lambda_.LayerVersion.from_layer_version_arn(
             self, "SdkPandas", ssm.StringParameter.value_for_string_parameter(self, SDK_PANDAS_LAYER))
         code = lambda_.Code.from_asset(str(PIPELINE_DIR), exclude=[
-            "cdk.out", "cdk.json", "app.py", "data_stack.py", "README.md",
+            "cdk.out", "cdk.json", "app.py", "data_stack.py", "README.md", "gcp",
             "**/__pycache__", "*.pyc",
         ])
         def param_arn(name: str) -> str:
@@ -329,6 +332,24 @@ class DataPipelineStack(Stack):
                         encryption_option="SSE_S3")),
             ),
         )
+
+        # ---- Read-only access for the GCP mirror (pipeline/gcp) ---------- #
+        # Google Storage Transfer assumes this role with its Google identity
+        # (web identity federation): no AWS keys are stored in GCP, and only
+        # that one Google service agent can assume it.
+        if gcp_transfer_subject_id:
+            transfer_role = iam.Role(
+                self, "GcpTransferRole", role_name="pm-gcp-transfer-reader",
+                description="Read-only lake access for the GCP mirror (Google Storage Transfer)",
+                assumed_by=iam.WebIdentityPrincipal("accounts.google.com", conditions={
+                    "StringEquals": {"accounts.google.com:sub": gcp_transfer_subject_id}}),
+            )
+            transfer_role.add_to_policy(iam.PolicyStatement(
+                actions=["s3:ListBucket", "s3:GetBucketLocation"], resources=[bucket.bucket_arn]))
+            transfer_role.add_to_policy(iam.PolicyStatement(
+                actions=["s3:GetObject"],
+                resources=[f"{bucket.bucket_arn}/{t}/*" for t in MIRRORED_TABLES]))
+            CfnOutput(self, "GcpTransferRoleArn", value=transfer_role.role_arn)
 
         for key, value in {
             "BucketName": bucket.bucket_name,

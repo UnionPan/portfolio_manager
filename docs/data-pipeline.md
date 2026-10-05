@@ -174,3 +174,57 @@ Always filter `bars_1m` and `quotes` on `dt` in Athena: it limits both the parti
 
 `core.store` finds the bucket, database and workgroup from the deployed stack's outputs.
 Set `PM_LAKE_BUCKET`, `PM_LAKE_DATABASE` and `PM_LAKE_WORKGROUP` in `.env` to skip that lookup, and `AWS_PROFILE` to use a non-default profile.
+
+## GCP mirror
+
+An identical copy of the lake lives in GCP for ML work, with AWS kept as the source of truth (collectors and debugging stay on AWS).
+
+```
+S3 (AWS) --Google Storage Transfer, daily 12:30 UTC--> gs://portfolio-manager-lake-mirror
+                                                          |
+                                     BigQuery portfolio-manager-lake.pm_lake:
+                                     the same six tables, as external tables over the same Parquet
+```
+
+12:30 UTC is 08:30 EDT / 07:30 EST, after the AWS jobs that complete the previous session.
+The transfer is an exact mirror: files deleted in S3 (merged quote snapshots) are deleted in GCS too.
+
+**No AWS keys in GCP.**
+Storage Transfer assumes the AWS role `pm-gcp-transfer-reader` with its Google identity (web identity federation).
+The role trusts only that one Google service agent (`gcp_transfer_subject_id` in `pipeline/cdk.json`) and can only list the bucket and read the six table prefixes.
+
+**Costs.**
+Outbound transfer from AWS is inside AWS's free 100 GB per month, Storage Transfer is free for agentless S3 transfers, GCS storage is about $0.02 per GB-month, and BigQuery's free tier covers 10 GB of storage and 1 TB of queries a month.
+The GCP project has its own $5 monthly budget; budget alerts and sync failures email only the address in `pipeline/gcp/terraform.tfvars`.
+
+**Querying.**
+BigQuery SQL on these tables matches Athena's for everything we use (`count`, `min_by`/`max_by`, window functions); `dt` is a STRING partition column in both.
+
+```bash
+bq --project_id=portfolio-manager-lake query --nouse_legacy_sql \
+  'SELECT dt, count(*) AS bars FROM pm_lake.bars_1m WHERE dt >= "2026-10-01" GROUP BY dt ORDER BY dt'
+```
+
+In the browser: [BigQuery Studio](https://console.cloud.google.com/bigquery?project=portfolio-manager-lake) (dataset `pm_lake` in the explorer) and [the mirror bucket](https://console.cloud.google.com/storage/browser/portfolio-manager-lake-mirror?project=portfolio-manager-lake).
+
+**Checking it is identical.**
+`python scripts/check_mirror.py` compares file counts and bytes per table (S3 vs GCS) and runs the same fingerprint SQL on Athena and BigQuery.
+Right after an AWS job writes, the two sides differ until the next sync; run one on demand:
+
+```bash
+gcloud transfer jobs list --project=portfolio-manager-lake --format='value(name)'
+gcloud transfer jobs run <job-name> --project=portfolio-manager-lake --no-async
+```
+
+**Changing it.**
+The GCP side is Terraform in `pipeline/gcp/` with its state in `gs://portfolio-manager-lake-tfstate`.
+Copy `terraform.tfvars.example` to `terraform.tfvars` (not committed), then:
+
+```bash
+cd pipeline/gcp
+export GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token)   # your gcloud login, no key files
+terraform init && terraform plan && terraform apply
+```
+
+BigQuery schemas are generated from `pipeline/pm_pipeline/lake.py`: after changing a Parquet schema, run `python pipeline/gcp/schemas.py` and apply (a test fails if they drift).
+A new table needs its prefix added in three places: `MIRRORED_TABLES` in `pipeline/data_stack.py` (the AWS role), `local.tables` in `pipeline/gcp/main.tf`, and `TABLES` in `scripts/check_mirror.py`.

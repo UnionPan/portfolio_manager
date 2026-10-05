@@ -22,6 +22,7 @@ if not alert_email:
 DataPipelineStack(
     app, "PortfolioManagerData",
     alert_email=alert_email,
+    gcp_transfer_subject_id=app.node.try_get_context("gcp_transfer_subject_id"),
     description="Portfolio manager: market-data pipeline (S3 + Athena + Lambda)",
     env=cdk.Environment(
         account=os.environ.get("CDK_DEFAULT_ACCOUNT"),

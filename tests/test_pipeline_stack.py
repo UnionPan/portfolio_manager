@@ -21,7 +21,7 @@ EMAIL = json.loads((PIPELINE / "cdk.json").read_text())["context"]["alert_email"
 @pytest.fixture(scope="module")
 def template() -> Template:
     app = cdk.App()
-    stack = DataPipelineStack(app, "Test", alert_email=EMAIL,
+    stack = DataPipelineStack(app, "Test", alert_email=EMAIL, gcp_transfer_subject_id="1234567890",
                               env=cdk.Environment(account="123456789012", region="us-east-1"))
     return Template.from_stack(stack)
 
@@ -129,3 +129,27 @@ def test_glue_tables(template: Template) -> None:
     assert set(tables) == {"bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe"}
     partitioned = {n for n, t in tables.items() if t.get("PartitionKeys")}
     assert partitioned == {"bars_1m", "quotes", "earnings"}
+
+
+def test_gcp_mirror_role_is_read_only_and_trusts_one_google_identity(template: Template) -> None:
+    roles = {k: r for k, r in template.find_resources("AWS::IAM::Role").items()
+             if r["Properties"].get("RoleName") == "pm-gcp-transfer-reader"}
+    assert len(roles) == 1
+    (role_id, role), = roles.items()
+    (stmt,) = role["Properties"]["AssumeRolePolicyDocument"]["Statement"]
+    assert stmt["Action"] == "sts:AssumeRoleWithWebIdentity"
+    assert stmt["Principal"] == {"Federated": "accounts.google.com"}
+    assert stmt["Condition"] == {"StringEquals": {"accounts.google.com:sub": "1234567890"}}
+    actions = set()
+    for pol in template.find_resources("AWS::IAM::Policy").values():
+        if any(r.get("Ref") == role_id for r in pol["Properties"]["Roles"]):
+            for st in pol["Properties"]["PolicyDocument"]["Statement"]:
+                actions.update(st["Action"] if isinstance(st["Action"], list) else [st["Action"]])
+    assert actions == {"s3:ListBucket", "s3:GetBucketLocation", "s3:GetObject"}
+
+
+def test_lambda_bundle_excludes_terraform() -> None:
+    import inspect
+
+    import data_stack
+    assert '"gcp"' in inspect.getsource(data_stack.DataPipelineStack)

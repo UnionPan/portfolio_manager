@@ -1,0 +1,6 @@
+project_id      = "portfolio-manager-lake"
+billing_account = "000000-000000-000000"
+alert_email     = "you@example.com"
+aws_bucket      = "pm-data-<aws-account-id>-us-east-1"
+aws_role_arn    = "" # from the CDK output GcpTransferRoleArn, after the first apply
+sync_start_date = "2026-10-05"
