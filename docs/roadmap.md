@@ -61,6 +61,20 @@ changes. The near-term focus is deepening the two agents; details and design in
   re-evaluate at the close, building a real out-of-sample record.
 - Surface the paper track record in the dashboard.
 
+### ML platform: forecasts in the dashboard
+
+The data platform (AWS collectors, GCP mirror) and the vol pipeline (MLflow, Cloud Run jobs) are described in [data-pipeline.md](data-pipeline.md) and [ml-pipeline.md](ml-pipeline.md).
+The plan for putting their outputs to work, in order:
+
+| Phase | What it adds | Status |
+|-------|--------------|--------|
+| 1 | **Volatility tab:** the trading universe with your positions, published forecasts vs realized vol per ticker, the backtest of every model, and a model picker | ✅ |
+| 2 | **Live scoring:** a daily job grades each published forecast once its 3 sessions are over (champion vs EWMA), with charts and an alert or rollback when the champion falls behind; a stricter promotion gate (Diebold-Mariano test against the champion, sanity checks) | next |
+| 3 | **Intraday:** realized vol so far today vs the forecast, from the 5-minute quotes the AWS collectors already store | planned |
+| 4 | **Portfolio risk:** forecast vols with historical correlations drive the Risk tab and the optimizer's risk model; equal-risk sizing hints next to current weights (display only); a forecast tool for the agents | planned |
+| 5 | **Returns:** Black-Litterman with your views on top of the forecast risk model; later, return-signal models registered and evaluated like the vol model | planned |
+| 6 | **Universe editing:** add tickers from the dashboard; collectors read the list from S3 and backfill new names | planned |
+
 ### Later / exploratory
 - Optional live-brokerage execution behind an explicit, documented opt-in and a
   broker with a real API (e.g. Alpaca / IBKR / Tradier) — never Robinhood, which

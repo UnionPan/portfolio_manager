@@ -10,10 +10,14 @@ AWS lake (S3) --daily 12:30 UTC--> gs://portfolio-manager-lake-mirror --> BigQue
     Sat 10:00 ET  --> Cloud Run job vol-train ----------- reads --------------+
                         walk-forward EWMA vs HAR, log to MLflow,             |
                         register vol-har vN, move @champion if it beats EWMA |
+                        --> gs://portfolio-manager-lake-ml/backtest/predictions.parquet
+                        --> BigQuery pm_ml.backtest   (every model's walk-forward forecasts)
     Tue-Sat 09:00 ET --> Cloud Run job vol-forecast ----- reads --------------+
-                        load vol-har@champion, forecast every symbol
+                        load vol-har@champion, forecast every symbol, plus the EWMA baseline
                         --> gs://portfolio-manager-lake-ml/forecasts/dt=<session>/forecasts.parquet
-                        --> BigQuery pm_ml.forecasts
+                        --> BigQuery pm_ml.forecasts  (one row per symbol, session and variant)
+
+  Dashboard "Volatility" tab (app/backend/vol.py) reads pm_lake + pm_ml through core/bq.py
 
   MLflow (Cloud Run "mlflow" + Neon Postgres + gs://portfolio-manager-lake-mlflow)
     experiment vol-forecast        one run per training job, a child run per model
@@ -21,8 +25,8 @@ AWS lake (S3) --daily 12:30 UTC--> gs://portfolio-manager-lake-mirror --> BigQue
     model registry vol-har         every trained version; alias champion = the one in use
 ```
 
-Code: `core/volmodels.py` (the math, usable from notebooks) and `pipeline/vol_pipeline/` (the jobs).
-Infrastructure: `pipeline/gcp/ml.tf` (jobs, schedules, bucket, BigQuery table, service accounts, alert).
+Code: `core/volmodels.py` (the math, usable from notebooks), `core/bq.py` (BigQuery reads, shared by the jobs and the dashboard) and `pipeline/vol_pipeline/` (the jobs).
+Infrastructure: `pipeline/gcp/ml.tf` (jobs, schedules, bucket, BigQuery tables, service accounts, alert).
 
 ## The model
 
@@ -84,6 +88,32 @@ bq query --project_id=portfolio-manager-lake --nouse_legacy_sql \
 ```
 
 A failed execution (after its one retry) emails yp1170@nyu.edu, the same single address as every other alert.
+
+## Published tables
+
+- **`pm_ml.forecasts`:** one file per session (`dt=`), rewritten if the job runs again that day.
+  Each symbol has two rows: the champion (`variant` = its pooling, e.g. `har_shrunk`, with `model_name`/`model_version` from the registry) and the EWMA baseline (`variant` = `ewma`).
+  The EWMA is computed exactly as in the backtest, from 400 days of bars.
+- **`pm_ml.backtest`:** the latest training run's walk-forward forecasts for every candidate, with the realized `target_var`, one row per symbol, session and model.
+  The same file is kept as that run's MLflow artifact `backtest/predictions.parquet`.
+- **Schema changes:** `FORECASTS_SCHEMA` and `BACKTEST_SCHEMA` in `pipeline/vol_pipeline/settings.py` generate the BigQuery schemas (`python pipeline/gcp/schemas.py`, then `terraform apply`).
+  BigQuery reads a column that an older file lacks as NULL, so adding a column never breaks a query, but older rows need a backfill if anything relies on the new column.
+
+## Dashboard: the Volatility tab
+
+`portfolio-manager start`, then the **Volatility** tab.
+
+- **Summary strip:** the latest bars and forecast session, the champion version, backtest QLIKE (champion vs EWMA) and live QLIKE once published forecasts have been realized.
+- **Trading universe** (the `pm_lake.universe` catalog, indexes excluded): your position weight (negative for shorts), the champion's and EWMA's forecasts for the next 3 sessions, realized vol of the last session and the past month, and the forecast's change versus the past month.
+  Sort by any column, filter by sector or search, or show held names only.
+- **Ticker detail:** the chart plots each forecast at the session it was made, against what the next 3 sessions turned out to be (parchment line).
+  Lines are the backtest (each point from a model fit only on earlier data); dots are forecasts published live; the dashed line marks where live forecasts begin.
+  Toggle models (with each model's QLIKE on that ticker), daily realized vol and the date range.
+  The table below lists the last 10 sessions: forecast (live or backtest), EWMA, realized, and the error.
+
+Data comes from BigQuery with your `.env` credentials and is cached for 30 minutes; **Reload data** refreshes it.
+If the credentials are missing or expired, the tab says so and how to fix it.
+Held names that are not in the universe are listed under the table; add them to `pipeline/universe.csv` to start collecting their data.
 
 ## Running from the laptop
 

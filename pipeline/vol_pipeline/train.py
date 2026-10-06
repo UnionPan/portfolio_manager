@@ -13,8 +13,9 @@ child run per candidate:
     har_sector   HAR, one regression per sector
 
 All candidates are scored on the same purged walk-forward rows (QLIKE overall,
-per sector, per year). The best HAR is refit on all rows and registered as a
-new version of model "vol-har". The alias "champion" moves to it only if it
+per sector, per year), and their forecasts are published for the dashboard
+(BigQuery pm_ml.backtest; also the run's artifact backtest/). The best HAR is
+refit on all rows and registered as a new version of model "vol-har". The alias "champion" moves to it only if it
 beats EWMA. The candidates cover every pooling the current champion could
 have, on the same rows, so a new version is never worse than a refit of the
 champion it replaces.

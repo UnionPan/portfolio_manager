@@ -5,11 +5,13 @@ import AgentTab from "./components/AgentTab";
 import ConsoleDrawer from "./components/ConsoleDrawer";
 import Overview from "./components/Overview";
 import Tape from "./components/Tape";
+import VolTab from "./components/VolTab";
 
-type Section = "overview" | "research" | "rebalance";
+type Section = "overview" | "volatility" | "research" | "rebalance";
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "overview", label: "Overview" },
+  { id: "volatility", label: "Volatility" },
   { id: "research", label: "Research" },
   { id: "rebalance", label: "Rebalance" },
 ];
@@ -87,6 +89,7 @@ export default function App() {
       </nav>
 
       {section === "overview" && <Overview />}
+      {section === "volatility" && <VolTab />}
       {section === "research" && (
         <AgentTab
           title="Research agent"

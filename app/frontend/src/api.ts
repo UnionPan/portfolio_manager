@@ -8,6 +8,8 @@ import type {
   Frontier,
   Holdings,
   RiskSummary,
+  VolOverview,
+  VolTicker,
 } from "./types";
 import {
   demoFrontier,
@@ -20,6 +22,7 @@ import {
   demoResearchResult,
   demoRisk,
 } from "./demo/fixtures";
+import { demoVolOverview, demoVolTicker } from "./demo/volFixtures";
 
 export const DEMO_MODE = import.meta.env.VITE_DEMO === "1";
 
@@ -68,4 +71,10 @@ export const api = {
     DEMO_MODE ? demo(demoResearchResult) : postJSON<AgentResult>("/api/research", { query }),
   rebalance: (query: string) =>
     DEMO_MODE ? demo(demoRebalanceResult) : postJSON<AgentResult>("/api/rebalance", { query }),
+  volOverview: () => (DEMO_MODE ? demo(demoVolOverview()) : getJSON<VolOverview>("/api/vol/overview")),
+  volTicker: (symbol: string) =>
+    DEMO_MODE
+      ? demo(demoVolTicker(symbol))
+      : getJSON<VolTicker>(`/api/vol/ticker/${encodeURIComponent(symbol)}`),
+  volRefresh: () => (DEMO_MODE ? demo({ ok: true }) : postJSON<{ ok: boolean }>("/api/vol/refresh", {})),
 };

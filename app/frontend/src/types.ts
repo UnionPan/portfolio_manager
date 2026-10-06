@@ -64,3 +64,68 @@ export interface AgentResult {
   tools_used: string[];
   steps: number;
 }
+
+// ---- Volatility tab (/api/vol/*) ------------------------------------
+// Every vol is annualized, in percent. A forecast made at session t covers
+// sessions t+1 .. t+horizon.
+
+export interface VolLiveScore {
+  qlike: number;
+  n: number;          // forecasts whose horizon has passed
+  sessions: number;
+}
+
+export interface VolModel {
+  name: string;       // ewma, har_stock, har_shrunk, har_sector
+  is_champion: boolean;
+  is_baseline: boolean;
+  qlike_backtest: number;
+  live: VolLiveScore | null;
+}
+
+export interface VolRow {
+  symbol: string;
+  name: string;
+  sector: string;
+  weight: number | null;          // share of the account, negative for shorts
+  forecast: number | null;        // champion, next `horizon` sessions
+  ewma: number | null;
+  as_of: string | null;
+  realized_date: string | null;
+  realized_1d: number | null;
+  realized_1w: number | null;
+  realized_1m: number | null;
+  vs_1m: number | null;           // forecast / realized_1m - 1
+  qlike: number | null;           // champion's backtest QLIKE on this symbol
+  qlike_ewma: number | null;
+}
+
+export interface VolOverview {
+  horizon: number;
+  data_date: string | null;
+  forecast_date: string | null;
+  loaded_at: string;
+  champion: { variant: string; model_name: string; model_version: string } | null;
+  models: VolModel[];
+  backtest: { run_id: string | null; start: string | null; end: string | null };
+  rows: VolRow[];
+  held_outside_universe: string[];
+}
+
+/** One session: realized vol plus "backtest:<model>" and "published:<variant>" forecasts. */
+export interface VolPoint {
+  date: string;
+  realized_1d: number | null;
+  realized_next: number | null;
+  [series: string]: string | number | null;
+}
+
+export interface VolTicker {
+  symbol: string;
+  name: string;
+  sector: string;
+  horizon: number;
+  champion: string | null;
+  qlike: Record<string, number>;
+  points: VolPoint[];
+}

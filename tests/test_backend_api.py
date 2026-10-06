@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 import agents.tools.portfolio_tools as pt
 from app.backend.main import create_app
+from app.backend.vol import VolData
 from core.portfolio import Portfolio, Position
 
 TICKERS = ["AAPL", "MSFT", "NVDA"]
@@ -59,7 +60,59 @@ def synthetic_market(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Portfolio, "from_csv", classmethod(lambda cls, p: port))
 
 
-def _client(tmp_path: Path, completion_fn=None) -> TestClient:
+class FakeVolLoader:
+    """Stands in for core.bq: synthetic bars, universe, published forecasts, backtest."""
+
+    def __init__(self, fail: bool = False) -> None:
+        from core import volmonitor as mon
+
+        self.calls = 0
+        self.fail = fail
+        rng = np.random.default_rng(3)
+        frames = []
+        for i, sym in enumerate(["AAPL", "NVDA"]):
+            close = 100 * np.exp(np.cumsum(rng.normal(0, 0.01 * (i + 1), 80)))
+            open_ = np.r_[100.0, close[:-1]]
+            frames.append(pd.DataFrame({"symbol": sym, "date": pd.bdate_range("2026-06-01", periods=80),
+                                        "open": open_, "high": np.maximum(open_, close) * 1.003,
+                                        "low": np.minimum(open_, close) * 0.997, "close": close,
+                                        "volume": 1000}))
+        self._bars = pd.concat(frames, ignore_index=True)
+        real = mon.realized(self._bars).dropna(subset=["realized_1m"])
+        last = real["date"].max()
+        today = real[real["date"] == last]
+        var = (today["realized_1m"] / 100) ** 2 * 3 / 252
+        self._forecasts = pd.concat([
+            pd.DataFrame({"symbol": today["symbol"], "as_of": last, "forecast_var": var * k,
+                          "variant": v, "model_name": n, "model_version": ver,
+                          "created_at": pd.Timestamp("2026-09-30", tz="UTC")})
+            for v, n, ver, k in (("har_shrunk", "vol-har", "3", 1.0), ("ewma", "ewma", "", 1.1))])
+        bt = real.dropna(subset=["realized_next"])
+        target = (bt["realized_next"] / 100) ** 2 * 3 / 252
+        self._backtest = pd.concat([pd.DataFrame({"symbol": bt["symbol"], "date": bt["date"], "model": m,
+                                                  "forecast_var": target * k, "target_var": target,
+                                                  "run_id": "run-1"})
+                                    for m, k in (("ewma", 1.3), ("har_shrunk", 1.05))])
+
+    def daily_bars(self) -> pd.DataFrame:
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("no usable Google credentials")
+        return self._bars
+
+    def universe(self) -> pd.DataFrame:
+        return pd.DataFrame({"symbol": ["AAPL", "NVDA", "SHOP"], "name": ["Apple", "NVIDIA", "Shopify"],
+                             "sector": ["Mega-cap Tech", "Semiconductors", "Software"],
+                             "asset_class": "stock"})
+
+    def forecasts(self) -> pd.DataFrame:
+        return self._forecasts
+
+    def backtest(self) -> pd.DataFrame:
+        return self._backtest
+
+
+def _client(tmp_path: Path, completion_fn=None, vol_loader=None) -> TestClient:
     memo_dir = tmp_path / "memos"
     proposal_dir = tmp_path / "proposals"
     memo_dir.mkdir()
@@ -70,6 +123,7 @@ def _client(tmp_path: Path, completion_fn=None) -> TestClient:
         positions_path=tmp_path / "positions.csv",
         memo_dir=memo_dir, proposal_dir=proposal_dir,
         completion_fn=completion_fn,
+        vol_data=VolData(vol_loader or FakeVolLoader()),
     )
     return TestClient(app)
 
@@ -103,6 +157,54 @@ def test_frontier_has_markers_and_current(tmp_path: Path, synthetic_market: None
     assert len(body["frontier"]) == 6
     assert "max_sharpe" in body["markers"] and "min_variance" in body["markers"]
     assert body["current"] is not None and "vol_pct" in body["current"]
+
+
+# ---- volatility tab ------------------------------------------------- #
+
+
+def test_vol_overview(tmp_path: Path, synthetic_market: None) -> None:
+    r = _client(tmp_path).get("/api/vol/overview")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["champion"] == {"variant": "har_shrunk", "model_name": "vol-har", "model_version": "3"}
+    assert body["data_date"] == body["forecast_date"]
+    models = {m["name"]: m for m in body["models"]}
+    assert models["har_shrunk"]["is_champion"] and models["ewma"]["is_baseline"]
+    assert models["har_shrunk"]["qlike_backtest"] < models["ewma"]["qlike_backtest"]
+    rows = {row["symbol"]: row for row in body["rows"]}
+    assert set(rows) == {"AAPL", "NVDA", "SHOP"}
+    assert rows["AAPL"]["weight"] > 0 and rows["SHOP"]["weight"] is None
+    assert rows["NVDA"]["forecast"] > rows["AAPL"]["forecast"] > 0
+    assert rows["SHOP"]["forecast"] is None          # in the universe, no data yet
+    assert body["held_outside_universe"] == ["MSFT"]  # held, but not collected
+
+
+def test_vol_ticker(tmp_path: Path, synthetic_market: None) -> None:
+    client = _client(tmp_path)
+    body = client.get("/api/vol/ticker/nvda").json()
+    assert body["symbol"] == "NVDA" and body["champion"] == "har_shrunk"
+    assert set(body["qlike"]) == {"ewma", "har_shrunk"}
+    last = body["points"][-1]
+    assert last["published:har_shrunk"] is not None and last["realized_next"] is None
+    assert any(p["backtest:ewma"] is not None for p in body["points"])
+    assert client.get("/api/vol/ticker/ZZZZ").status_code == 404
+
+
+def test_vol_data_is_cached_until_refresh(tmp_path: Path, synthetic_market: None) -> None:
+    loader = FakeVolLoader()
+    client = _client(tmp_path, vol_loader=loader)
+    client.get("/api/vol/overview")
+    client.get("/api/vol/ticker/AAPL")
+    assert loader.calls == 1
+    assert client.post("/api/vol/refresh").json() == {"ok": True}
+    client.get("/api/vol/overview")
+    assert loader.calls == 2
+
+
+def test_vol_unavailable_is_a_clear_503(tmp_path: Path, synthetic_market: None) -> None:
+    r = _client(tmp_path, vol_loader=FakeVolLoader(fail=True)).get("/api/vol/overview")
+    assert r.status_code == 503
+    assert "credentials" in r.json()["detail"]
 
 
 # ---- memos / proposals --------------------------------------------- #
