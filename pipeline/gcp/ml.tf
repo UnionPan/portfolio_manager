@@ -17,7 +17,7 @@
 variable "vol_pipeline_image_tag" {
   description = "Tag of the vol-pipeline image: the short git commit it was built from."
   type        = string
-  default     = "388108b"
+  default     = "230698d"
 }
 
 locals {
@@ -84,6 +84,22 @@ resource "google_bigquery_table" "forecasts" {
       source_uri_prefix        = "gs://${google_storage_bucket.ml.name}/forecasts/{dt:STRING}"
       require_partition_filter = false
     }
+  }
+}
+
+resource "google_bigquery_table" "backtest" {
+  dataset_id          = google_bigquery_dataset.ml.dataset_id
+  table_id            = "backtest"
+  description         = "Walk-forward forecasts of every candidate model from the latest training run, with what was realized"
+  deletion_protection = false
+  labels              = local.labels
+
+  external_data_configuration {
+    source_format = "PARQUET"
+    autodetect    = false
+    # generated from vol_pipeline/settings.py by pipeline/gcp/schemas.py
+    schema      = file("${path.module}/schemas/backtest.json")
+    source_uris = ["gs://${google_storage_bucket.ml.name}/backtest/*.parquet"]
   }
 }
 
@@ -242,6 +258,10 @@ resource "google_monitoring_alert_policy" "vol_job_failed" {
 
 output "ml_bucket" {
   value = google_storage_bucket.ml.name
+}
+
+output "backtest_table" {
+  value = "${var.project_id}.${google_bigquery_dataset.ml.dataset_id}.${google_bigquery_table.backtest.table_id}"
 }
 
 output "forecasts_table" {
