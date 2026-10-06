@@ -1,0 +1,32 @@
+[
+  {
+    "name": "symbol",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "date",
+    "type": "DATE",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "model",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "forecast_var",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "target_var",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "run_id",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  }
+]

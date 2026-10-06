@@ -12,7 +12,7 @@ WORKDIR /app
 COPY pipeline/vol_pipeline/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
-COPY core/__init__.py core/volmodels.py core/
+COPY core/__init__.py core/volmodels.py core/bq.py core/
 COPY pipeline/vol_pipeline/*.py vol_pipeline/
 
 # Recorded on every MLflow run (tag mlflow.source.git.commit)

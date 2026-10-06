@@ -50,6 +50,11 @@
     "mode": "NULLABLE"
   },
   {
+    "name": "variant",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
     "name": "run_id",
     "type": "STRING",
     "mode": "NULLABLE"

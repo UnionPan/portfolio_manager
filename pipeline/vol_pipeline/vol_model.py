@@ -1,8 +1,10 @@
 """The registered model "vol-har" as an MLflow pyfunc (models-from-code).
 
 MLflow stores this file with each model version, together with a copy of
-core/volmodels.py (code_paths) and the fitted coefficients (artifact
-"coefs"), so a version keeps predicting the same way after the repo changes.
+core/volmodels.py packaged as `volcore` (code_paths) and the fitted
+coefficients (artifact "coefs"), so a version keeps predicting the same way
+after the repo changes. The copy has its own package name so it never
+collides with the `core` package of whatever process loads the model.
 
     model = mlflow.pyfunc.load_model("models:/vol-har@champion")
     model.predict(daily_bars)   # symbol, date, open, high, low, close, volume
@@ -20,7 +22,7 @@ import pandas as pd
 
 class VolForecaster(mlflow.pyfunc.PythonModel):
     def load_context(self, context: Any) -> None:
-        from core import volmodels
+        from volcore import volmodels
 
         self.vm = volmodels
         self.horizon = int(context.model_config["horizon"])

@@ -105,7 +105,8 @@ def _sector_table(scores: pd.DataFrame) -> pd.DataFrame:
 
 
 def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settings.EVAL_START,
-        register: bool = True, dataset_source: str | None = None) -> Result:
+        register: bool = True, dataset_source: str | None = None,
+        backtest_out: str | None = settings.BACKTEST_URI) -> Result:
     import mlflow
 
     from vol_pipeline import plots
@@ -132,6 +133,8 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settin
 
         wide, seconds = evaluate(ds, sectors, eval_start)
         scores = score_all(wide, sectors)
+        if backtest_out:
+            _publish_backtest(wide, parent.info.run_id, backtest_out)
         for c in CANDIDATES:
             s = scores.loc[c.name]
             with mlflow.start_run(run_name=c.name, nested=True, description=c.description):
@@ -177,6 +180,29 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settin
         return Result(parent.info.run_id, scores, winner, version, promoted)
 
 
+def _publish_backtest(wide: pd.DataFrame, run_id: str, uri: str) -> None:
+    """Every candidate's walk-forward forecasts, long format: to `uri` (BigQuery
+    pm_ml.backtest reads the GCS file) and as this run's artifact backtest/."""
+    import mlflow
+    import pyarrow as pa
+
+    from vol_pipeline import data
+
+    long = wide.melt(id_vars=["symbol", "date", "target"], value_vars=[c.name for c in CANDIDATES],
+                     var_name="model", value_name="forecast_var")
+    long = long.rename(columns={"target": "target_var"}).assign(
+        date=lambda d: d["date"].dt.date, run_id=run_id)
+    table = pa.Table.from_pandas(long[settings.BACKTEST_SCHEMA.names], schema=settings.BACKTEST_SCHEMA,
+                                 preserve_index=False)
+    data.write_parquet(table, uri)
+    with tempfile.TemporaryDirectory() as tmp:
+        local = Path(tmp) / "predictions.parquet"
+        data.write_parquet(table, str(local))
+        mlflow.log_artifact(str(local), "backtest")
+    mlflow.set_tag("backtest_uri", uri)
+    log.info("published %d backtest rows -> %s", table.num_rows, uri)
+
+
 def _log_code() -> None:
     """Snapshot this run's code under Artifacts -> code/ (the git tag alone misses
     uncommitted changes in laptop runs)."""
@@ -184,7 +210,7 @@ def _log_code() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         for name, files in {"vol_pipeline": sorted(Path(__file__).parent.glob("*.py")),
-                            "core": [Path(vm.__file__)]}.items():
+                            "core": [Path(vm.__file__), Path(vm.__file__).with_name("bq.py")]}.items():
             (Path(tmp) / name).mkdir()
             for f in files:
                 shutil.copy(f, Path(tmp) / name / f.name)
@@ -202,10 +228,11 @@ def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, winn
         coefs = Path(tmp) / "coefs.parquet"
         fit.coefs.to_parquet(coefs, index=False)
         # code_paths: a minimal `core` package holding only the model math
-        core = Path(tmp) / "core"
-        core.mkdir()
-        (core / "__init__.py").write_text('"""core.volmodels as of this model version."""\n')
-        shutil.copy(vm.__file__, core / "volmodels.py")
+        # code_paths: the model math under its own package name (see vol_model.py)
+        volcore = Path(tmp) / "volcore"
+        volcore.mkdir()
+        (volcore / "__init__.py").write_text('"""core/volmodels.py as of this model version."""\n')
+        shutil.copy(vm.__file__, volcore / "volmodels.py")
 
         symbol = "SPY" if "SPY" in set(daily["symbol"]) else daily["symbol"].value_counts().idxmax()
         example = daily[daily["symbol"] == symbol].tail(40).reset_index(drop=True)
@@ -216,7 +243,7 @@ def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, winn
             name="model",
             python_model=str(here / "vol_model.py"),
             artifacts={"coefs": str(coefs)},
-            code_paths=[str(core)],
+            code_paths=[str(volcore)],
             model_config={"horizon": settings.HORIZON, "pooling": pooling},
             signature=signature,
             input_example=example,
@@ -246,6 +273,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--source", choices=["bigquery", "local"], default="bigquery")
     ap.add_argument("--eval-start", default=settings.EVAL_START)
     ap.add_argument("--no-register", action="store_true")
+    ap.add_argument("--backtest-out", default=settings.BACKTEST_URI,
+                    help="where to publish the walk-forward predictions ('' to skip)")
     args = ap.parse_args(argv)
 
     tracking.setup_logging()
@@ -256,7 +285,7 @@ def main(argv: list[str] | None = None) -> None:
     log.info("loaded %d daily bars for %d symbols (%s)", len(daily), daily["symbol"].nunique(), args.source)
     source = f"gs://{settings.PROJECT}-mirror/bars_1d/" if args.source == "bigquery" else None
     result = run(daily, universe, eval_start=args.eval_start, register=not args.no_register,
-                 dataset_source=source)
+                 dataset_source=source, backtest_out=args.backtest_out or None)
     log.info("run %s: winner %s, version %s, promoted %s",
              result.run_id, result.winner, result.model_version, result.promoted)
 

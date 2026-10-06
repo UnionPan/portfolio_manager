@@ -62,7 +62,8 @@ def tracking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> mlflow.MlflowCl
 def test_train_then_forecast(lake: tuple[pd.DataFrame, pd.DataFrame], tracking: mlflow.MlflowClient,
                              tmp_path: Path) -> None:
     daily, universe = lake
-    result = train.run(daily, universe, eval_start="2020-06-01")
+    backtest = tmp_path / "backtest" / "predictions.parquet"
+    result = train.run(daily, universe, eval_start="2020-06-01", backtest_out=str(backtest))
 
     # one parent run, one child per candidate, all scored on the same rows
     assert result.model_version == "1" and result.promoted
@@ -78,7 +79,16 @@ def test_train_then_forecast(lake: tuple[pd.DataFrame, pd.DataFrame], tracking: 
     assert artifacts == {"plots/qlike_by_sector.png", "plots/forecast_vs_realized.png"}
     code = {a.path for a in tracking.list_artifacts(result.run_id, "code/vol_pipeline")}
     assert "code/vol_pipeline/train.py" in code
-    assert [a.path for a in tracking.list_artifacts(result.run_id, "code/core")] == ["code/core/volmodels.py"]
+    assert [a.path for a in tracking.list_artifacts(result.run_id, "code/core")] == [
+        "code/core/bq.py", "code/core/volmodels.py"]
+
+    # the backtest: every candidate on the same rows, published and kept with the run
+    bt = pq.ParquetFile(backtest).read()
+    assert bt.schema.remove_metadata() == settings.BACKTEST_SCHEMA
+    counts = bt.group_by("model").aggregate([("symbol", "count")]).to_pydict()
+    assert set(counts["model"]) == {c.name for c in train.CANDIDATES}
+    assert len(set(counts["symbol_count"])) == 1 and counts["symbol_count"][0] == result.scores["n"].iloc[0]
+    assert [a.path for a in tracking.list_artifacts(result.run_id, "backtest")] == ["backtest/predictions.parquet"]
 
     # the registry: a version with its scores, and the alias on it
     mv = tracking.get_model_version_by_alias(settings.MODEL_NAME, settings.CHAMPION)
@@ -91,13 +101,23 @@ def test_train_then_forecast(lake: tuple[pd.DataFrame, pd.DataFrame], tracking: 
     last = daily["date"].max().date()
     table = pq.ParquetFile(out / f"dt={last}" / "forecasts.parquet").read()  # the file, not the dataset
     assert table.schema.remove_metadata() == settings.FORECASTS_SCHEMA
-    assert sorted(table.column("symbol").to_pylist()) == sorted(SECTORS)
-    assert set(frame["model_version"]) == {"1"}
+    # one champion row and one EWMA row per symbol
+    pooling = mv.tags["pooling"]
+    assert frame.groupby("variant")["symbol"].apply(sorted).to_dict() == {
+        f"har_{pooling}": sorted(SECTORS), "ewma": sorted(SECTORS)}
+    champion = frame[frame["variant"] != "ewma"].set_index("symbol")
+    assert set(champion["model_version"]) == {"1"} and set(champion["model_name"]) == {settings.MODEL_NAME}
     assert frame["forecast_vol"].between(0.05, 2.0).all()
-    # the forecast equals the registered model's own prediction
+    # the forecast equals the registered model's own prediction...
     model = mlflow.pyfunc.load_model(f"models:/{settings.MODEL_NAME}@{settings.CHAMPION}")
     direct = model.predict(daily).set_index("symbol")["forecast_var"]
-    assert frame.set_index("symbol")["forecast_var"].to_dict() == pytest.approx(direct.to_dict())
+    assert champion["forecast_var"].to_dict() == pytest.approx(direct.to_dict())
+    # ...and the published EWMA equals the backtest's EWMA on the same day
+    ewma = frame[frame["variant"] == "ewma"].set_index("symbol")["forecast_var"]
+    from core import volmodels as vm
+    ds = vm.har_features(vm.daily_variance(daily), settings.HORIZON)
+    ref = ds.assign(f=vm.ewma_forecast(ds))[lambda d: d["date"] == daily["date"].max()].set_index("symbol")["f"]
+    assert ewma.to_dict() == pytest.approx(ref.to_dict())
     runs = mlflow.search_runs(experiment_names=[settings.FORECAST_EXPERIMENT])
     assert runs["tags.model_version"].tolist() == ["1"] and runs["metrics.n_symbols"].tolist() == [4]
 
@@ -106,7 +126,7 @@ def test_champion_stays_when_ewma_wins(lake: tuple[pd.DataFrame, pd.DataFrame],
                                        tracking: mlflow.MlflowClient,
                                        monkeypatch: pytest.MonkeyPatch) -> None:
     daily, universe = lake
-    assert train.run(daily, universe, eval_start="2021-06-01").promoted
+    assert train.run(daily, universe, eval_start="2021-06-01", backtest_out=None).promoted
 
     score_all = train.score_all
 
@@ -116,7 +136,7 @@ def test_champion_stays_when_ewma_wins(lake: tuple[pd.DataFrame, pd.DataFrame],
         return scores
 
     monkeypatch.setattr(train, "score_all", har_loses)
-    second = train.run(daily, universe, eval_start="2021-06-01")
+    second = train.run(daily, universe, eval_start="2021-06-01", backtest_out=None)
     assert second.model_version == "2" and not second.promoted
     assert str(tracking.get_model_version_by_alias(settings.MODEL_NAME, settings.CHAMPION).version) == "1"
 

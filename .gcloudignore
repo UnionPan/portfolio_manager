@@ -5,6 +5,7 @@
 /core/*
 !/core/__init__.py
 !/core/volmodels.py
+!/core/bq.py
 !/pipeline/
 /pipeline/*
 !/pipeline/vol_pipeline/
