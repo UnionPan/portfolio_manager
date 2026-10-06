@@ -111,6 +111,10 @@ class FakeVolLoader:
     def backtest(self) -> pd.DataFrame:
         return self._backtest
 
+    def forecast_scores(self) -> pd.DataFrame:
+        f = self._forecasts.assign(as_of=self._forecasts["as_of"] - pd.Timedelta(days=7))
+        return f.assign(target_var=f["forecast_var"], qlike=np.where(f["variant"] == "ewma", 0.4, 0.3))
+
 
 def _client(tmp_path: Path, completion_fn=None, vol_loader=None) -> TestClient:
     memo_dir = tmp_path / "memos"
@@ -171,6 +175,9 @@ def test_vol_overview(tmp_path: Path, synthetic_market: None) -> None:
     models = {m["name"]: m for m in body["models"]}
     assert models["har_shrunk"]["is_champion"] and models["ewma"]["is_baseline"]
     assert models["har_shrunk"]["qlike_backtest"] < models["ewma"]["qlike_backtest"]
+    assert models["har_shrunk"]["live"]["qlike"] == pytest.approx(0.3) and models["ewma"]["live"]["sessions"] == 1
+    assert body["live_window"] == 20 and len(body["live_daily"]) == 1
+    assert body["live_daily"][0]["ewma"] == pytest.approx(0.4)
     rows = {row["symbol"]: row for row in body["rows"]}
     assert set(rows) == {"AAPL", "NVDA", "SHOP"}
     assert rows["AAPL"]["weight"] > 0 and rows["SHOP"]["weight"] is None

@@ -44,6 +44,33 @@ def universe(*, source: str = "bigquery") -> pd.DataFrame:
     raise ValueError("source must be 'bigquery' or 'local'")
 
 
+def earnings_events(*, source: str = "bigquery") -> pd.DataFrame:
+    """symbol, report_date, timing for every known earnings report."""
+    if source == "bigquery":
+        return bq.earnings_events()
+    if source == "local":
+        from core import store
+
+        df = store.duck().execute("SELECT DISTINCT symbol, report_date, timing FROM earnings "
+                                  "WHERE report_date IS NOT NULL").df()
+        df["report_date"] = pd.to_datetime(df["report_date"]).astype("datetime64[ns]")
+        return df
+    raise ValueError("source must be 'bigquery' or 'local'")
+
+
+def existing_sessions(uri: str) -> set[str]:
+    """dt=YYYY-MM-DD partitions already written under gs://bucket/prefix or a local folder."""
+    if uri.startswith("gs://"):
+        from google.cloud import storage
+
+        bucket, _, prefix = uri.removeprefix("gs://").partition("/")
+        names = (b.name for b in storage.Client(project=settings.PROJECT).list_blobs(
+            bucket, prefix=prefix.rstrip("/") + "/"))
+    else:
+        names = (str(p.relative_to(uri)) for p in Path(uri).glob("dt=*/*.parquet")) if Path(uri).exists() else ()
+    return {part.removeprefix("dt=") for name in names for part in name.split("/") if part.startswith("dt=")}
+
+
 def write_parquet(table: pa.Table, uri: str) -> None:
     """Write to gs://bucket/key or a local path (folders are created)."""
     buf = io.BytesIO()

@@ -4,6 +4,8 @@
     bq.universe()                        # the trading universe catalog (pm_lake.universe)
     bq.forecasts()                       # published vol forecasts (pm_ml.forecasts)
     bq.backtest()                        # latest walk-forward predictions (pm_ml.backtest)
+    bq.forecast_scores()                 # live scores of published forecasts (pm_ml.forecast_scores)
+    bq.earnings_events()                 # every known earnings report (symbol, date, am/pm)
 
 pm_lake mirrors the AWS lake daily; pm_ml holds what the ML jobs publish
 (pipeline/vol_pipeline). Credentials are Application Default Credentials: on
@@ -106,3 +108,33 @@ def backtest() -> pd.DataFrame:
     """The latest training run's walk-forward predictions for every candidate model."""
     df = query(f"SELECT * FROM `{{project}}.{ML}.backtest`")
     return _dates(df, "date").sort_values(["symbol", "date", "model"]).reset_index(drop=True)
+
+
+def _empty_if_no_files(sql: str, columns: list[str]) -> pd.DataFrame:
+    """An external table over a folder with no files yet reads as empty, not as an error."""
+    from google.api_core import exceptions as gexc
+
+    try:
+        return query(sql)
+    except (gexc.NotFound, gexc.BadRequest) as exc:
+        if "matched no files" in str(exc) or "Not found: Files" in str(exc) or "Not found: URI" in str(exc):
+            return pd.DataFrame(columns=columns)
+        raise
+
+
+SCORE_COLUMNS = ["symbol", "as_of", "variant", "model_name", "model_version", "forecast_var",
+                 "target_var", "qlike", "earnings_window", "scored_at"]
+
+
+def forecast_scores() -> pd.DataFrame:
+    """Published forecasts graded once their horizon passed (one row per symbol, session, variant)."""
+    df = _empty_if_no_files(f"SELECT * EXCEPT (dt) FROM `{{project}}.{ML}.forecast_scores`", SCORE_COLUMNS)
+    return _dates(df, "as_of").sort_values(["as_of", "symbol", "variant"]).reset_index(drop=True)
+
+
+def earnings_events() -> pd.DataFrame:
+    """symbol, report_date, timing ('am' before the open, 'pm' after the close) for every report
+    seen in any earnings snapshot."""
+    df = query(f"SELECT DISTINCT symbol, report_date, timing FROM `{{project}}.{LAKE}.earnings` "
+               "WHERE report_date IS NOT NULL")
+    return _dates(df, "report_date").sort_values(["symbol", "report_date"]).reset_index(drop=True)

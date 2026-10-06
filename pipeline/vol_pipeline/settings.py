@@ -11,10 +11,12 @@ LAKE_DATASET = "pm_lake"
 ML_BUCKET = f"{PROJECT}-ml"
 FORECASTS_URI = f"gs://{ML_BUCKET}/forecasts"
 BACKTEST_URI = f"gs://{ML_BUCKET}/backtest/predictions.parquet"  # latest training run, overwritten
+SCORES_URI = f"gs://{ML_BUCKET}/scores"                           # dt=<forecast session>/scores.parquet
 
 LOCAL_TRACKING_URI = "http://127.0.0.1:5055"  # `gcloud run services proxy mlflow --port=5055`
 TRAIN_EXPERIMENT = "vol-forecast"
 FORECAST_EXPERIMENT = "vol-forecast-daily"
+LIVE_EXPERIMENT = "vol-forecast-live"
 MODEL_NAME = "vol-har"
 CHAMPION = "champion"
 
@@ -48,4 +50,18 @@ BACKTEST_SCHEMA = pa.schema([
     ("forecast_var", pa.float64()),       # total variance over the next HORIZON sessions
     ("target_var", pa.float64()),         # what was realized over those sessions
     ("run_id", pa.string()),              # the MLflow training run
+])
+
+# Live scores of published forecasts (vol_pipeline.evaluate), one file per forecast session.
+SCORES_SCHEMA = pa.schema([
+    ("symbol", pa.string()),
+    ("as_of", pa.date32()),               # session the forecast was made
+    ("variant", pa.string()),             # har_shrunk, ewma, ...
+    ("model_name", pa.string()),
+    ("model_version", pa.string()),
+    ("forecast_var", pa.float64()),
+    ("target_var", pa.float64()),         # realized over the next HORIZON sessions
+    ("qlike", pa.float64()),
+    ("earnings_window", pa.bool_()),      # an earnings reaction fell in the window
+    ("scored_at", pa.timestamp("us", tz="UTC")),
 ])

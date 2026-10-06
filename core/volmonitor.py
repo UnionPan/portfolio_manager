@@ -3,6 +3,7 @@
     r = realized(daily_bars)                        # per symbol and session
     universe_table(universe, r, forecasts, backtest, weights)
     ticker_series("NVDA", r, backtest, forecasts)
+    live_summary(forecast_scores)                   # how published forecasts did
 
 Inputs are what the pipeline publishes (core.bq): daily bars, the latest
 training run's backtest and the published forecasts. Realized volatility uses
@@ -60,16 +61,25 @@ def model_scores(backtest: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([overall, by_symbol])
 
 
-def live_scores(forecasts: pd.DataFrame, real: pd.DataFrame, horizon: int = HORIZON) -> dict[str, Any]:
-    """QLIKE of the published forecasts whose horizon has fully passed, per variant."""
-    known = forecasts.merge(real[["symbol", "date", "realized_next"]], left_on=["symbol", "as_of"],
-                            right_on=["symbol", "date"], how="inner").dropna(subset=["realized_next"])
-    target = (known["realized_next"] / 100) ** 2 * horizon / vm.TRADING_DAYS
-    out: dict[str, Any] = {}
-    for variant, g in known.assign(target_var=target).groupby("variant"):
-        out[str(variant)] = {"qlike": vm.qlike(g["target_var"], g["forecast_var"]), "n": len(g),
-                             "sessions": g["as_of"].nunique()}
-    return out
+LIVE_WINDOW = 20
+
+
+def live_summary(scores: pd.DataFrame, window: int = LIVE_WINDOW) -> dict[str, Any]:
+    """From pm_ml.forecast_scores: QLIKE per variant over all scored sessions and
+    over the last `window`, plus one point per session for a chart."""
+    if scores.empty:
+        return {"by_variant": {}, "daily": [], "window": window}
+    sessions = np.sort(scores["as_of"].unique())
+    recent = set(sessions[-window:])
+    by_variant = {}
+    for variant, g in scores.groupby("variant"):
+        w = g[g["as_of"].isin(recent)]
+        by_variant[str(variant)] = {"qlike": float(g["qlike"].mean()), "n": len(g),
+                                    "sessions": int(g["as_of"].nunique()),
+                                    "qlike_window": float(w["qlike"].mean()) if len(w) else None,
+                                    "sessions_window": int(w["as_of"].nunique())}
+    daily = scores.pivot_table(index="as_of", columns="variant", values="qlike", aggfunc="mean")
+    return {"by_variant": by_variant, "daily": records(daily.reset_index()), "window": window}
 
 
 def _latest(forecasts: pd.DataFrame, variant: str | None) -> pd.DataFrame:

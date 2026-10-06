@@ -12,13 +12,17 @@ child run per candidate:
     har_shrunk   HAR per stock, shrunk toward its sector
     har_sector   HAR, one regression per sector
 
-All candidates are scored on the same purged walk-forward rows (QLIKE overall,
-per sector, per year), and their forecasts are published for the dashboard
-(BigQuery pm_ml.backtest; also the run's artifact backtest/). The best HAR is
-refit on all rows and registered as a new version of model "vol-har". The alias "champion" moves to it only if it
-beats EWMA. The candidates cover every pooling the current champion could
-have, on the same rows, so a new version is never worse than a refit of the
-champion it replaces.
+All candidates are scored on the same purged walk-forward rows and published
+for the dashboard (BigQuery pm_ml.backtest; also the run's artifact backtest/).
+The evaluation (vol_pipeline/assess.py, logged per model and as the run's
+evaluation.html) covers QLIKE overall, per sector, per year, per market regime,
+for young listings and earnings windows; Diebold-Mariano tests against EWMA;
+calibration; and how well the forecasts would size positions.
+
+Promotion: the best HAR replaces the champion's configuration only if it is
+significantly better (otherwise the champion's configuration is refit); the
+refit is registered as a new version of "vol-har" and becomes @champion only
+if it beats EWMA significantly (DM p < 0.05) and passes sanity checks.
 """
 
 from __future__ import annotations
@@ -35,8 +39,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from core import voleval as ev
 from core import volmodels as vm
-from vol_pipeline import data, settings, tracking
+from vol_pipeline import assess, data, settings, tracking
 
 log = logging.getLogger("vol_pipeline.train")
 
@@ -64,16 +69,20 @@ BASELINE = CANDIDATES[0].name
 class Result:
     run_id: str
     scores: pd.DataFrame          # one row per candidate: qlike, bias, n, qlike_<sector>
-    winner: str
+    winner: str                   # lowest QLIKE among the HAR candidates
+    chosen: str                   # the configuration registered (see assess.decide)
     model_version: str | None     # None when not registered
     promoted: bool
+    reasons: list[str]
+    assessment: assess.Assessment
 
 
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
-def evaluate(ds: pd.DataFrame, sectors: dict[str, str], eval_start: str) -> tuple[pd.DataFrame, dict[str, float]]:
+def walk_forward_all(ds: pd.DataFrame, sectors: dict[str, str],
+                     eval_start: str) -> tuple[pd.DataFrame, dict[str, float]]:
     """Walk-forward forecasts of every candidate, kept only on rows where all
     of them have one: symbol, date, target and a column per candidate."""
     wide, seconds = None, {}
@@ -105,9 +114,38 @@ def _sector_table(scores: pd.DataFrame) -> pd.DataFrame:
     return scores[cols].T.rename(index=lambda c: c.removeprefix("qlike_"))
 
 
+def _incumbent() -> str | None:
+    """The candidate name of the current champion's configuration, if any."""
+    import mlflow
+
+    try:
+        mv = mlflow.MlflowClient().get_model_version_by_alias(settings.MODEL_NAME, settings.CHAMPION)
+    except mlflow.exceptions.MlflowException:  # no registered model or no champion yet
+        return None
+    return f"har_{mv.tags['pooling']}" if "pooling" in mv.tags else None
+
+
+def _model_metrics(row: pd.Series) -> dict[str, float]:
+    """A model's assessment row as grouped MLflow metric names."""
+    groups = {"calibration_": "calibration/", "sizing_": "sizing/", "qlike_": "qlike_slice/"}
+    out = {}
+    for k, v in row.items():
+        if not isinstance(v, int | float | np.floating) or pd.isna(v) or k in ("qlike", "n"):
+            continue
+        if k == "dm_p_vs_ewma":
+            out["dm/p_vs_ewma"] = float(v)
+        elif k == "earnings_loss_share":
+            out["qlike_slice/earnings_loss_share"] = float(v)
+        else:
+            prefix = next((g for g in groups if k.startswith(g)), None)
+            if prefix:
+                out[groups[prefix] + k.removeprefix(prefix)] = float(v)
+    return out
+
+
 def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settings.EVAL_START,
         register: bool = True, dataset_source: str | None = None,
-        backtest_out: str | None = settings.BACKTEST_URI) -> Result:
+        backtest_out: str | None = settings.BACKTEST_URI, events: pd.DataFrame | None = None) -> Result:
     import mlflow
 
     from vol_pipeline import plots
@@ -115,27 +153,30 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settin
     sectors = dict(zip(universe["symbol"], universe["sector"], strict=True))
     ds = vm.har_features(vm.daily_variance(daily), settings.HORIZON)
     data_end = ds["date"].max().date()
+    names = [c.name for c in CANDIDATES]
 
     mlflow.set_experiment(settings.TRAIN_EXPERIMENT)
     with mlflow.start_run(run_name=f"train-{data_end}",
                           description="Walk-forward comparison of EWMA and HAR poolings, "
-                                      "then a refit of the best HAR on all data.") as parent:
+                                      "then a refit of the chosen HAR on all data.") as parent:
         mlflow.set_tags(tracking.context_tags())
         _log_code()
         mlflow.log_params({
             "horizon": settings.HORIZON, "eval_start": eval_start, "refit_every": STEP,
             "data_start": ds["date"].min().date(), "data_end": data_end,
             "n_symbols": ds["symbol"].nunique(), "n_rows": len(ds),
-            "min_obs": vm.MIN_OBS, "shrink_k": vm.SHRINK_K,
+            "min_obs": vm.MIN_OBS, "shrink_k": vm.SHRINK_K, "dm_alpha": ev.DM_ALPHA,
+            "earnings_events": 0 if events is None else len(events),
         })
         if dataset_source:
             mlflow.log_input(mlflow.data.from_pandas(daily, source=dataset_source, name="bars_1d"),
                              context="training")
 
-        wide, seconds = evaluate(ds, sectors, eval_start)
+        wide, seconds = walk_forward_all(ds, sectors, eval_start)
         scores = score_all(wide, sectors)
         if backtest_out:
             _publish_backtest(wide, parent.info.run_id, backtest_out)
+        a = assess.assess(wide, ds, names, horizon=settings.HORIZON, events=events)
         for c in CANDIDATES:
             s = scores.loc[c.name]
             with mlflow.start_run(run_name=c.name, nested=True, description=c.description):
@@ -146,39 +187,57 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settin
                                     "walk_forward_seconds": seconds[c.name]})
                 mlflow.log_metrics({f"qlike_by_sector/{slug(k.removeprefix('qlike_'))}": v
                                     for k, v in s.items() if k.startswith("qlike_")})
+                mlflow.log_metrics(_model_metrics(a.table.loc[c.name]))
                 for year, q in qlike_by_year(wide, c.name).items():
                     mlflow.log_metric("qlike_by_year", q, step=int(year))
 
         har = scores.drop(index=BASELINE)
         winner = str(har["qlike"].idxmin())
-        best, base = float(har.loc[winner, "qlike"]), float(scores.loc[BASELINE, "qlike"])
-        beats_baseline = best < base
-        log.info("winner %s: QLIKE %.4f vs EWMA %.4f (%+.1f%%)", winner, best, base, 100 * (best / base - 1))
-        mlflow.set_tags({"winner": winner, "beats_ewma": str(beats_baseline).lower()})
-        mlflow.log_metrics({"qlike_best": best, "qlike_ewma": base, "improvement_vs_ewma": 1 - best / base})
+        incumbent = _incumbent() if register else None
+        chosen = assess.decide(a, winner=winner, incumbent=incumbent, sanity=[]).chosen
+        pooling = next(c.pooling for c in CANDIDATES if c.name == chosen)
+        final = vm.fit_har(ds, sectors, pooling=pooling)
+        latest = vm.forecast_latest(final, daily, settings.HORIZON)
+        latest = latest[latest["date"] == latest["date"].max()].set_index("symbol")["forecast_var"]
+        decision = assess.decide(a, winner=winner, incumbent=incumbent,
+                                 sanity=ev.sanity_failures(final, latest, settings.HORIZON))
+        best, base = float(a.table.loc[chosen, "qlike"]), float(a.table.loc[BASELINE, "qlike"])
+        log.info("winner %s, chosen %s: QLIKE %.4f vs EWMA %.4f (%+.1f%%); %s",
+                 winner, chosen, best, base, 100 * (best / base - 1), "; ".join(decision.reasons))
+
+        mlflow.set_tags({"winner": winner, "chosen": chosen, "incumbent": incumbent or "none",
+                         "decision": "promote" if decision.promote else "hold",
+                         "decision_reasons": " | ".join(decision.reasons)[:4900]})
+        mlflow.log_metrics({"qlike_best": best, "qlike_ewma": base, "improvement_vs_ewma": 1 - best / base,
+                            "dm/p_chosen_vs_ewma": float(a.table.loc[chosen, "dm_p_vs_ewma"])})
         mlflow.log_text(scores.to_csv(float_format="%.6g"), "scores.csv")
+        mlflow.log_text(a.table.to_csv(float_format="%.6g"), "evaluation.csv")
+        mlflow.log_text(assess.report_html(a, decision, {
+            "data": f"{ds['date'].min().date()} .. {data_end}, {ds['symbol'].nunique()} symbols",
+            "test period": f"{wide['date'].min().date()} .. {wide['date'].max().date()}, {len(wide):,} forecasts per model",
+            "data_end": data_end, "winner (lowest QLIKE)": winner, "incumbent": incumbent or "none",
+        }), "evaluation.html")
         sector_tab = _sector_table(scores)
         mlflow.log_figure(plots.qlike_by_sector(sector_tab), "plots/qlike_by_sector.png")
         symbols = [s for s in PLOT_SYMBOLS if s in set(wide["symbol"])] or list(wide["symbol"].unique()[:3])
-        mlflow.log_figure(plots.forecast_vs_realized(wide, symbols, [winner, BASELINE], settings.HORIZON),
+        mlflow.log_figure(plots.forecast_vs_realized(wide, symbols, [chosen, BASELINE], settings.HORIZON),
                           "plots/forecast_vs_realized.png")
-
-        pooling = next(c.pooling for c in CANDIDATES if c.name == winner)
-        final = vm.fit_har(ds, sectors, pooling=pooling)
+        mlflow.log_figure(plots.calibration(wide, [chosen, BASELINE], settings.HORIZON), "plots/calibration.png")
         mlflow.log_text(final.coefs.to_csv(index=False, float_format="%.6g"), "coefficients.csv")
+
         version = None
         promoted = False
         if register:
-            version = _log_and_register(final, pooling, daily, winner=winner, best=best, base=base,
+            version = _log_and_register(final, pooling, daily, chosen=chosen, a=a, decision=decision,
                                         eval_start=eval_start, data_end=str(data_end))
-            if beats_baseline:
+            if decision.promote:
                 mlflow.MlflowClient().set_registered_model_alias(settings.MODEL_NAME, settings.CHAMPION, version)
                 promoted = True
                 log.info("%s version %s is now @%s", settings.MODEL_NAME, version, settings.CHAMPION)
             else:
-                log.warning("version %s does not beat EWMA; @%s unchanged", version, settings.CHAMPION)
+                log.warning("version %s not promoted; @%s unchanged", version, settings.CHAMPION)
             mlflow.set_tags({"model_version": version, "promoted": str(promoted).lower()})
-        return Result(parent.info.run_id, scores, winner, version, promoted)
+        return Result(parent.info.run_id, scores, winner, chosen, version, promoted, decision.reasons, a)
 
 
 def _publish_backtest(wide: pd.DataFrame, run_id: str, uri: str) -> None:
@@ -211,15 +270,15 @@ def _log_code() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         for name, files in {"vol_pipeline": sorted(Path(__file__).parent.glob("*.py")),
-                            "core": [Path(vm.__file__), Path(vm.__file__).with_name("bq.py")]}.items():
+                            "core": [Path(vm.__file__).with_name(f) for f in ("bq.py", "voleval.py", "volmodels.py")]}.items():
             (Path(tmp) / name).mkdir()
             for f in files:
                 shutil.copy(f, Path(tmp) / name / f.name)
         mlflow.log_artifacts(tmp, "code")
 
 
-def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, winner: str, best: float,
-                      base: float, eval_start: str, data_end: str) -> str:
+def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, chosen: str,
+                      a: assess.Assessment, decision: assess.Decision, eval_start: str, data_end: str) -> str:
     import mlflow
     import pyarrow as pa
     from mlflow.models import infer_signature
@@ -228,7 +287,6 @@ def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, winn
     with tempfile.TemporaryDirectory() as tmp:
         coefs = Path(tmp) / "coefs.parquet"
         fit.coefs.to_parquet(coefs, index=False)
-        # code_paths: a minimal `core` package holding only the model math
         # code_paths: the model math under its own package name (see vol_model.py)
         volcore = Path(tmp) / "volcore"
         volcore.mkdir()
@@ -259,11 +317,15 @@ def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, winn
         description=f"{settings.HORIZON}-day total variance forecast per symbol from daily bars "
                     "(HAR on Garman-Klass + overnight variance). Input: daily bars; output: "
                     "forecast_var and annualized forecast_vol. @champion feeds the daily forecast job.")
+    best, base = float(a.table.loc[chosen, "qlike"]), float(a.table.loc[BASELINE, "qlike"])
+    p = float(a.table.loc[chosen, "dm_p_vs_ewma"])
     client.update_model_version(
         settings.MODEL_NAME, version,
-        description=f"{winner}: QLIKE {best:.4f} vs EWMA {base:.4f} out of sample "
-                    f"from {eval_start}; fit on data to {data_end}.")
+        description=f"{chosen}: QLIKE {best:.4f} vs EWMA {base:.4f} out of sample from {eval_start} "
+                    f"(DM p={p:.2g}); fit on data to {data_end}. "
+                    f"{'Promoted' if decision.promote else 'Not promoted'}: {'; '.join(decision.reasons)}"[:4900])
     for key, value in {"pooling": pooling, "qlike": f"{best:.4f}", "qlike_ewma": f"{base:.4f}",
+                       "dm_p_vs_ewma": f"{p:.3g}", "decision": "promote" if decision.promote else "hold",
                        "eval_start": eval_start, "data_end": data_end}.items():
         client.set_model_version_tag(settings.MODEL_NAME, version, key, value)
     return version
@@ -284,11 +346,16 @@ def main(argv: list[str] | None = None) -> None:
     daily = data.daily_bars(source=args.source)
     universe = data.universe(source=args.source)
     log.info("loaded %d daily bars for %d symbols (%s)", len(daily), daily["symbol"].nunique(), args.source)
+    try:
+        events = data.earnings_events(source=args.source)
+    except Exception as exc:  # the evaluation still runs, just without earnings slices
+        log.warning("no earnings calendar (%s); skipping earnings slices", exc)
+        events = None
     source = f"gs://{settings.PROJECT}-mirror/bars_1d/" if args.source == "bigquery" else None
     result = run(daily, universe, eval_start=args.eval_start, register=not args.no_register,
-                 dataset_source=source, backtest_out=args.backtest_out or None)
-    log.info("run %s: winner %s, version %s, promoted %s",
-             result.run_id, result.winner, result.model_version, result.promoted)
+                 dataset_source=source, backtest_out=args.backtest_out or None, events=events)
+    log.info("run %s: winner %s, chosen %s, version %s, promoted %s",
+             result.run_id, result.winner, result.chosen, result.model_version, result.promoted)
 
 
 if __name__ == "__main__":

@@ -46,3 +46,24 @@ def forecast_vs_realized(preds: pd.DataFrame, symbols: list[str], models: list[s
     axes[0, 0].legend(loc="upper right", fontsize=8)
     fig.tight_layout()
     return fig
+
+
+def calibration(preds: pd.DataFrame, models: list[str], horizon: int, bins: int = 10) -> Figure:
+    """Forecast deciles: mean forecast vol vs mean realized vol (on the diagonal = calibrated)."""
+    fig, ax = plt.subplots(figsize=(6, 5.4))
+    top = 0.0
+    for m in models:
+        decile = pd.qcut(preds[m].rank(method="first"), bins, labels=False)
+        g = preds.groupby(decile).agg(f=(m, "mean"), y=("target", "mean"))
+        fx, fy = vm.annualized_vol(g["f"], horizon), vm.annualized_vol(g["y"], horizon)
+        ax.plot(fx, fy, marker="o", lw=1.4, label=m)
+        top = max(top, float(fx.max()), float(fy.max()))
+    ax.plot([0, top * 1.05], [0, top * 1.05], color="0.6", lw=0.8, ls="--", label="calibrated")
+    ax.set_xlabel(f"forecast vol, next {horizon} sessions (decile mean, annualized)")
+    ax.set_ylabel("realized vol (decile mean, annualized)")
+    ax.xaxis.set_major_formatter(lambda v, _: f"{v:.0%}")
+    ax.yaxis.set_major_formatter(lambda v, _: f"{v:.0%}")
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    return fig

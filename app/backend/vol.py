@@ -33,14 +33,15 @@ class Frames:
     real: pd.DataFrame          # core.volmonitor.realized
     forecasts: pd.DataFrame
     backtest: pd.DataFrame
-    scores: pd.DataFrame        # core.volmonitor.model_scores
+    scores: pd.DataFrame        # core.volmonitor.model_scores (backtest QLIKE)
+    live: pd.DataFrame          # pm_ml.forecast_scores (published forecasts, graded)
     loaded_at: dt.datetime
     monotonic: float
 
 
 class VolData:
     """Loads and caches what the Volatility tab shows. `loader` is anything with
-    daily_bars(), universe(), forecasts() and backtest() (core.bq by default)."""
+    daily_bars(), universe(), forecasts(), backtest() and forecast_scores() (core.bq by default)."""
 
     def __init__(self, loader: Any = None, ttl: float = CACHE_SECONDS,
                  clock: Callable[[], float] = time.monotonic) -> None:
@@ -64,13 +65,13 @@ class VolData:
         loader = self._loader
         if loader is None:
             from core import bq as loader
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=5) as pool:
             jobs = {name: pool.submit(getattr(loader, name))
-                    for name in ("daily_bars", "universe", "forecasts", "backtest")}
+                    for name in ("daily_bars", "universe", "forecasts", "backtest", "forecast_scores")}
             got = {name: job.result() for name, job in jobs.items()}
         return Frames(universe=got["universe"], real=mon.realized(got["daily_bars"]),
                       forecasts=got["forecasts"], backtest=got["backtest"],
-                      scores=mon.model_scores(got["backtest"]),
+                      scores=mon.model_scores(got["backtest"]), live=got["forecast_scores"],
                       loaded_at=dt.datetime.now(dt.UTC), monotonic=self._clock())
 
 
@@ -89,12 +90,12 @@ def overview(f: Frames, weights: dict[str, float]) -> dict[str, Any]:
     champ = mon.champion_variant(f.forecasts)
     champ_rows = f.forecasts[f.forecasts["variant"] == champ]
     latest = champ_rows[champ_rows["as_of"] == champ_rows["as_of"].max()]
-    live = mon.live_scores(f.forecasts, f.real)
+    live = mon.live_summary(f.live)
     models = []
     for name in sorted(f.backtest["model"].unique()):
         models.append({"name": name, "is_champion": name == champ, "is_baseline": name == mon.BASELINE,
                        "qlike_backtest": round(float(f.scores.loc["", name]), 4),
-                       "live": live.get(name)})
+                       "live": live["by_variant"].get(name)})
     table = mon.universe_table(f.universe, f.real, f.forecasts, f.scores, weights)
     held = {s for s, w in weights.items() if s != "CASH" and w}
     return {
@@ -109,6 +110,8 @@ def overview(f: Frames, weights: dict[str, float]) -> dict[str, Any]:
         "backtest": {"run_id": str(f.backtest["run_id"].iloc[0]) if len(f.backtest) else None,
                      "start": _day(f.backtest["date"].min()), "end": _day(f.backtest["date"].max())},
         "rows": mon.records(table),
+        "live_daily": live["daily"],
+        "live_window": live["window"],
         "held_outside_universe": sorted(held - set(f.universe["symbol"])),
     }
 

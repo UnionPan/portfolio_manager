@@ -70,9 +70,11 @@ export interface AgentResult {
 // sessions t+1 .. t+horizon.
 
 export interface VolLiveScore {
-  qlike: number;
-  n: number;          // forecasts whose horizon has passed
+  qlike: number;              // all scored sessions
+  n: number;                  // forecasts whose horizon has passed
   sessions: number;
+  qlike_window: number | null; // the last `live_window` sessions
+  sessions_window: number;
 }
 
 export interface VolModel {
@@ -110,6 +112,8 @@ export interface VolOverview {
   backtest: { run_id: string | null; start: string | null; end: string | null };
   rows: VolRow[];
   held_outside_universe: string[];
+  live_daily: { as_of: string; [variant: string]: string | number | null }[];  // mean QLIKE per session
+  live_window: number;
 }
 
 /** One session: realized vol plus "backtest:<model>" and "published:<variant>" forecasts. */

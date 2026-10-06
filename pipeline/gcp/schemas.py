@@ -51,7 +51,8 @@ def bq_schema(schema: pa.Schema) -> list[dict[str, str]]:
 
 
 def render() -> dict[str, str]:
-    tables = {**lake.SCHEMAS, "forecasts": ml.FORECASTS_SCHEMA, "backtest": ml.BACKTEST_SCHEMA}
+    tables = {**lake.SCHEMAS, "forecasts": ml.FORECASTS_SCHEMA, "backtest": ml.BACKTEST_SCHEMA,
+              "forecast_scores": ml.SCORES_SCHEMA}
     return {name: json.dumps(bq_schema(schema), indent=2) + "\n" for name, schema in tables.items()}
 
 
