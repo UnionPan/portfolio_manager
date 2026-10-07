@@ -24,6 +24,11 @@ from core import voleval as ev
 BASELINE = "ewma"
 
 
+def fmt_p(p: float) -> str:
+    """p-values for people: tiny ones read as '< 1e-4' instead of '0'."""
+    return "n/a" if p != p else "< 1e-4" if p < 1e-4 else f"{p:.2g}"
+
+
 @dataclass
 class Assessment:
     table: pd.DataFrame                   # index: model
@@ -105,14 +110,14 @@ def decide(a: Assessment, *, winner: str, incumbent: str | None, sanity: list[st
     if incumbent and incumbent != winner and incumbent in a.table.index:
         t = compare(a, winner, incumbent)
         if t["p_a_better"] < alpha:
-            reasons.append(f"{winner} beats the incumbent {incumbent} (DM p={t['p_a_better']:.3f})")
+            reasons.append(f"{winner} beats the incumbent {incumbent} (DM p {fmt_p(t['p_a_better'])})")
         else:
             chosen = incumbent
-            reasons.append(f"kept {incumbent}: {winner} is not significantly better (DM p={t['p_a_better']:.2f})")
+            reasons.append(f"kept {incumbent}: {winner} is not significantly better (DM p {fmt_p(t['p_a_better'])})")
     p = float(a.table.loc[chosen, "dm_p_vs_ewma"])
     beats = a.table.loc[chosen, "qlike"] < a.table.loc[BASELINE, "qlike"] and p < alpha
     reasons.append(f"{chosen} vs EWMA: QLIKE {a.table.loc[chosen, 'qlike']:.4f} vs "
-                   f"{a.table.loc[BASELINE, 'qlike']:.4f}, DM p={p:.2g}"
+                   f"{a.table.loc[BASELINE, 'qlike']:.4f}, DM p {fmt_p(p)}"
                    + ("" if beats else f" (needs p < {alpha})"))
     reasons += [f"sanity: {s}" for s in sanity]
     return Decision(chosen, bool(beats and not sanity), reasons)
@@ -164,6 +169,7 @@ def report_html(a: Assessment, d: Decision, context: dict[str, Any]) -> str:
         "calibration_r2": "MZ R²", "calibration_mean_ratio": "realized/forecast",
         "sizing_rms_log": "sizing miss (rms log)", "sizing_breach_rate": f"breach ≥{ev.BREACH}x"})
     main.index.name = "model"
+    main["DM p vs EWMA"] = [fmt_p(v) if pd.notna(v) else "—" for v in main["DM p vs EWMA"]]
     slice_cols = [c for c in ["qlike_calm", "qlike_normal", "qlike_stressed", "qlike_young",
                               "qlike_earnings", "qlike_no_earnings", "earnings_loss_share"] if c in t]
     slices = t[slice_cols].rename(columns=lambda c: c.removeprefix("qlike_").replace("_", " "))

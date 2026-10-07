@@ -322,10 +322,10 @@ def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, chos
     client.update_model_version(
         settings.MODEL_NAME, version,
         description=f"{chosen}: QLIKE {best:.4f} vs EWMA {base:.4f} out of sample from {eval_start} "
-                    f"(DM p={p:.2g}); fit on data to {data_end}. "
+                    f"(DM p {assess.fmt_p(p)}); fit on data to {data_end}. "
                     f"{'Promoted' if decision.promote else 'Not promoted'}: {'; '.join(decision.reasons)}"[:4900])
     for key, value in {"pooling": pooling, "qlike": f"{best:.4f}", "qlike_ewma": f"{base:.4f}",
-                       "dm_p_vs_ewma": f"{p:.3g}", "decision": "promote" if decision.promote else "hold",
+                       "dm_p_vs_ewma": assess.fmt_p(p), "decision": "promote" if decision.promote else "hold",
                        "eval_start": eval_start, "data_end": data_end}.items():
         client.set_model_version_tag(settings.MODEL_NAME, version, key, value)
     return version

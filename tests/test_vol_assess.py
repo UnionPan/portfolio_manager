@@ -77,5 +77,6 @@ def test_report_html(world: tuple[pd.DataFrame, pd.DataFrame]) -> None:
     d = assess.decide(a, winner="har_a", incumbent=None, sanity=[])
     page = assess.report_html(a, d, {"data_end": "2024-12-31"})
     assert page.startswith("<!doctype html>") and "promoted to @champion" in page
-    for name in ("har_a", "ewma", "QLIKE by year", "Where the loss comes from"):
+    for name in ("har_a", "ewma", "QLIKE by year", "Where the loss comes from", "&lt; 1e-4"):
         assert name in page
+    assert assess.fmt_p(0.0) == "< 1e-4" and assess.fmt_p(0.0312) == "0.031" and assess.fmt_p(float("nan")) == "n/a"
