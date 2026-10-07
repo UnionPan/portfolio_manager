@@ -7,6 +7,7 @@
     bq.forecast_scores()                 # live scores of published forecasts (pm_ml.forecast_scores)
     bq.earnings_events()                 # every known earnings report (symbol, date, am/pm)
     bq.dividends()                       # cash dividends (symbol, ex_date, amount)
+    bq.quotes(start="2026-09-28")        # 5-minute bid/ask snapshots (for trading costs)
 
 pm_lake mirrors the AWS lake daily; pm_ml holds what the ML jobs publish
 (pipeline/vol_pipeline). Credentials are Application Default Credentials: on
@@ -152,3 +153,12 @@ def dividends() -> pd.DataFrame:
     df = _empty_if_no_files(f"SELECT symbol, ex_date, amount FROM `{{project}}.{LAKE}.dividends`",
                             ["symbol", "ex_date", "amount"])
     return _dates(df, "ex_date").sort_values(["symbol", "ex_date"]).reset_index(drop=True)
+
+
+def quotes(*, start: str | dt.date | None = None) -> pd.DataFrame:
+    """5-minute bid/ask snapshots: symbol, snapshot_ts, bid, ask (dt partitions from `start`)."""
+    where, params = "TRUE", {}
+    if start is not None:
+        where = "dt >= @start"
+        params["start"] = str(pd.Timestamp(start).date())
+    return query(f"SELECT symbol, snapshot_ts, bid, ask FROM `{{project}}.{LAKE}.quotes` WHERE {where}", params)
