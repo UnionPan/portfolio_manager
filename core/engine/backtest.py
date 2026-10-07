@@ -55,16 +55,22 @@ CANDIDATES = (
 )
 
 
-def realized_returns(engine: Engine, t: pd.Timestamp, horizon: int) -> pd.Series:
-    """Simple total return per symbol from the close of t+LAG to the close of t+LAG+H
-    (NaN if any day in the window is unknown or the window has not ended)."""
+def window_returns(engine: Engine, t: pd.Timestamp, horizon: int) -> pd.DataFrame:
+    """Daily total returns over the holding window, sessions t+2 .. t+1+H (empty if it has not ended)."""
     tr = engine.market.total_returns
     i = int(np.searchsorted(tr.index, np.datetime64(t)))
     window = tr.iloc[i + 1 + cv.LAG: i + 1 + cv.LAG + horizon]
-    if len(window) < horizon:
+    return window if len(window) == horizon else window.iloc[0:0]
+
+
+def realized_returns(engine: Engine, t: pd.Timestamp, horizon: int) -> pd.Series:
+    """Simple total return per symbol from the close of t+LAG to the close of t+LAG+H (empty if
+    the window has not ended). A day without a trade (a halt) counts as flat, so which names
+    halt later never decides which names a book at t may hold."""
+    window = window_returns(engine, t, horizon)
+    if window.empty:
         return pd.Series(dtype=float)
-    out = (1 + window).prod(min_count=horizon) - 1
-    return out.where(window.notna().all())
+    return (1 + window.fillna(0.0)).prod() - 1
 
 
 def bias_interval(rows: pd.DataFrame, predicted: str = "reported", *, block: int = 10,
@@ -183,12 +189,12 @@ def score_session(engine: Engine, t: pd.Timestamp, candidates: tuple[RiskCandida
         spec = PortfolioSpec(universe=universe, horizon=horizon, vol_model=c.vol_model,
                              corr_model=c.corr_model, return_model="zero")
         inputs[c.name] = engine.inputs(spec, as_of=t)
-    # every candidate is scored on the same names (with a realized return) and the same books
-    names = sorted(set.intersection(*(set(x.symbols) for x in inputs.values())) & set(realized.dropna().index))
+    # every candidate is scored on the same names (eligible at t, whatever happens later) and the same books
+    names = sorted(set.intersection(*(set(x.symbols) for x in inputs.values())))
     if len(names) < 10:
         return []
     n = len(names)
-    r = realized[names].to_numpy()
+    r = realized.reindex(names).fillna(0.0).to_numpy()
     zero, mu = np.zeros(n), pd.Series(0.0, index=names)
     rng = np.random.default_rng([seed, t.toordinal()])          # same books whenever this date is scored
     books = {"book": discretionary_books(n, rng, N_BOOKS), "random": random_books(n, rng, N_BOOKS)}

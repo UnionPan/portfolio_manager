@@ -10,6 +10,7 @@ from core import conventions as cv
 from core.costs import CostModel
 from core.engine import Engine, LongShort, MarketData, PortfolioSpec, Universe
 from core.engine.backtest import (
+    ROW_COLUMNS,
     RiskBacktest,
     RiskCandidate,
     bias_interval,
@@ -17,6 +18,7 @@ from core.engine.backtest import (
     random_books,
     realized_returns,
     risk_backtest,
+    score_session,
 )
 from core.engine.optimize import flat_covariance
 
@@ -141,3 +143,22 @@ def test_compare_and_interval() -> None:
     assert res.compare("low", "high")["p_a_better"] < 0.01
     lo, hi = bias_interval(res.rows[res.rows["candidate"] == "high"])
     assert lo < 1 < hi
+
+
+def test_a_later_halt_does_not_change_the_books_built_at_t(market: MarketData) -> None:
+    """Review finding: names without a realized return were dropped before the books were built,
+    so a halt after t changed them. A halted day now counts as flat."""
+    sessions = pd.DatetimeIndex(market.sessions)
+    t = sessions[450]
+    kw = {"horizon": 5, "universe": Universe(asset_classes=("stock",), include_held=False, min_history=252)}
+    a = pd.DataFrame(score_session(Engine(market), t, TRAILING, **kw), columns=ROW_COLUMNS)
+    bars = market.bars.copy()
+    halted = (bars["symbol"] == "S05") & bars["date"].isin(sessions[452:455])   # inside t's window
+    bars.loc[halted, "volume"] = 0
+    later = Engine(MarketData(bars, market.universe, None, CostModel()))
+    b = pd.DataFrame(score_session(later, t, TRAILING, **kw), columns=ROW_COLUMNS)
+    pd.testing.assert_frame_equal(a[["portfolio", "k", "names", "predicted", "flat"]],
+                                  b[["portfolio", "k", "names", "predicted", "flat"]])
+    # the halted days count as flat, and the first day after the halt carries the move since the
+    # last trade, so a halt that ends inside the window loses nothing
+    assert realized_returns(later, t, 5)["S05"] == pytest.approx(realized_returns(Engine(market), t, 5)["S05"])

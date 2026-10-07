@@ -133,6 +133,11 @@ class Engine:
             self._models[key] = registry[name][0](**params)
         return self._models[key]
 
+    def cost_model(self, spec: PortfolioSpec) -> CostModel:
+        """The market's trading costs with the spec's borrow overrides (what decisions and backtests charge)."""
+        return CostModel(self.costs.half_spread, {**self.costs.borrow, **spec.borrow},
+                         self.costs.default_half_spread, self.costs.default_borrow)
+
     # ---- universe -------------------------------------------------------- #
 
     def resolve_universe(self, spec: PortfolioSpec, view: MarketView,
@@ -199,8 +204,7 @@ class Engine:
         prev = prev[prev.abs() > 1e-9].astype(float)
         inputs = self.inputs(spec, as_of, held=set(prev.index), book=prev)
         frozen = prev.drop(labels=inputs.symbols, errors="ignore")
-        costs = CostModel(self.costs.half_spread, {**self.costs.borrow, **spec.borrow},
-                          self.costs.default_half_spread, self.costs.default_borrow)
+        costs = self.cost_model(spec)
         sol = solve(inputs.mu, inputs.cov, prev, gamma=spec.gamma, constraints=spec.constraints,
                     spreads=costs.spreads(inputs.symbols), borrow=costs.borrow_rates(inputs.symbols),
                     horizon=spec.horizon, frozen=frozen)

@@ -113,3 +113,36 @@ def test_momentum_earns_where_it_has_an_edge() -> None:
     used = float(re.search(r"IC (-?[0-9.]+)", late.inputs.provenance["returns"]).group(1))
     assert used > 0.02                                             # the measured IC switched the signal on
     assert res.summary()["sharpe"] > 0.5
+
+
+def test_a_decision_knows_the_book_only_up_to_its_own_close(market: MarketData) -> None:
+    """Review finding: the book carried into a decision had drifted through the trade day,
+    a session the decision cannot see. Its target must not move with that day's close."""
+    m = _market(n_days=700, n=24, spread=2e-3)
+    sessions = pd.DatetimeIndex(m.sessions)
+    spec = PortfolioSpec(universe=UNIVERSE, horizon=5, return_model="momentum", return_params={"ic": 0.05},
+                         constraints=LongShort(gross=1.5, net=(0.0, 1.0), max_weight=0.3))
+    a = decision_backtest(Engine(m), spec, start="2022-03-01")
+    k = 3
+    t = a.rows["t"].iloc[k]
+    trade_day = sessions[sessions.get_loc(t) + 1]
+    bars = m.bars.copy()
+    bars.loc[bars["date"] == trade_day, ["close", "high"]] *= 1.3
+    b = decision_backtest(Engine(MarketData(bars, m.universe, None, m.costs)), spec, start="2022-03-01")
+    decided = ["predicted", "gross", "net", "names"]           # functions of the target alone
+    pd.testing.assert_series_equal(a.rows.loc[k, decided], b.rows.loc[k, decided], check_names=False)
+    cols = a.weights.columns.union(b.weights.columns)
+    np.testing.assert_allclose(a.weights.reindex(columns=cols, fill_value=0.0).loc[t],
+                               b.weights.reindex(columns=cols, fill_value=0.0).loc[t], atol=1e-9)
+    # the trade itself happens at that close, so what it costs does change
+    assert a.rows.loc[k, "cost"] != pytest.approx(b.rows.loc[k, "cost"])
+
+
+def test_borrow_overrides_are_charged(market: MarketData) -> None:
+    """Review finding: the optimizer saw the spec's borrow rates, the backtest charged the defaults."""
+    spec = PortfolioSpec(universe=UNIVERSE, horizon=10, return_model="zero",
+                         constraints=LongShort(gross=1.0, net=(-1.0, -1.0), max_weight=0.2),
+                         borrow={f"S{i:02d}": 0.40 for i in range(N)})
+    r = decision_backtest(Engine(market), spec, start="2023-01-02").rows
+    borrow = r["cost"] - 5e-4 * r["turnover"]
+    np.testing.assert_allclose(borrow, 0.40 * 10 / cv.TRADING_DAYS * (r["gross"] - r["net"]) / 2)

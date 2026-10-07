@@ -5,14 +5,16 @@
     compare(res, baseline)           # paired test of net returns window by window
 
 Every H sessions, at decision date t, the policy sees data through t and the book
-as it stands at the trade (the close of t+1, drifted with the market since the
-last trade). It trades there, pays the half-spread on every change and borrow on
-shorts, and holds over sessions t+2 .. t+1+H:
+as it stood at the close of t (drifted since the last trade; the move during
+t+1 is not known yet, docs/portfolio-engine.md section 3). It trades at the close
+of t+1 from the book as it actually stands then, pays the half-spread on every
+change and the spec's borrow rates on shorts (Engine.cost_model), and holds over
+sessions t+2 .. t+1+H:
 
     net return = Σ w_i R_i + cash (1 - Σ w_i) - costs
 
-then the book drifts with the realized returns into the next decision. Names
-without a return over the window (a halt) count as flat.
+then the book drifts with the realized returns into the next decision. A day
+without a trade (a halt) counts as flat.
 
 Policies are a PortfolioSpec (the engine decides) or a baseline from BASELINES
 (equal weight, inverse vol) over the same universe. Caveats, which matter for
@@ -33,7 +35,7 @@ import numpy as np
 import pandas as pd
 
 from core import conventions as cv
-from core.engine.backtest import realized_returns
+from core.engine.backtest import window_returns
 from core.engine.engine import Engine
 from core.engine.optimize import flat_covariance
 from core.engine.signals import hac_t
@@ -63,6 +65,7 @@ class DecisionBacktest:
     horizon: int
     rows: pd.DataFrame   # t, gross_return, cost, cash_return, net_return, predicted, turnover, gross, net, names, flat
     meta: dict = field(default_factory=dict)
+    weights: pd.DataFrame = field(default_factory=pd.DataFrame)    # target book per decision date (t x symbol)
 
     def summary(self) -> dict[str, float]:
         r = self.rows
@@ -114,38 +117,48 @@ def decision_backtest(engine: Engine, spec: PortfolioSpec, *, baseline: str | No
     sessions = engine.market.sessions
     lo = int(np.searchsorted(sessions, np.datetime64(pd.Timestamp(start))))
     hi = int(np.searchsorted(sessions, np.datetime64(pd.Timestamp(end)), side="right")) if end else len(sessions)
-    cash_return = spec.cash_rate * h / cv.TRADING_DAYS
-    costs = engine.costs
-    w = pd.Series(dtype=float)                      # start in cash
+    daily_cash = spec.cash_rate / cv.TRADING_DAYS
+    cash_return = daily_cash * h
+    costs = engine.cost_model(spec)
+    known = pd.Series(dtype=float)                  # the book at the close of the decision date (start in cash)
+    actual = pd.Series(dtype=float)                 # the book at the trade, a session later
     rows: list[tuple[Any, ...]] = []
+    targets: dict[pd.Timestamp, pd.Series] = {}
     for i in range(lo, hi - h - cv.LAG, h):
         t = pd.Timestamp(sessions[i])
-        realized = realized_returns(engine, t, h)
-        if realized.empty:
+        window = window_returns(engine, t, h)
+        if window.empty:
             break
         if baseline is None:
-            d = engine.decide(spec, w_prev=w, as_of=t)
+            d = engine.decide(spec, w_prev=known, as_of=t)
             target, predicted = d.weights[d.weights.abs() > 1e-9], d.variance_reported
         else:
             target = BASELINES[baseline](engine, t, spec)
             cov = engine.inputs(replace(spec, return_model="zero"), as_of=t).cov
             x = target.reindex(cov.index).fillna(0.0).to_numpy()
             predicted = max(float(x @ cov.to_numpy() @ x), float(x @ flat_covariance(cov).to_numpy() @ x))
-        trade_cost = costs.breakdown(target, w, h)[["spread_cost", "borrow_cost"]].to_numpy().sum()
-        r = realized.reindex(target.index)
-        flat = int(r.isna().sum())
-        r = r.fillna(0.0)
-        gross_return = float(target @ r) + cash_return * (1 - float(target.sum()))
+        trade_cost = costs.breakdown(target, actual, h)[["spread_cost", "borrow_cost"]].to_numpy().sum()
+        daily = window.reindex(columns=target.index)
+        flat = int(daily.isna().any().sum())
+        daily = daily.fillna(0.0)
+        invested = float(target.sum())
+        r = (1 + daily).prod() - 1                          # over the window, sessions t+2 .. t+1+H
+        r_known = (1 + daily.iloc[: h - 1]).prod() - 1      # up to the close of the next decision date
+        gross_return = float(target @ r) + cash_return * (1 - invested)
         net_return = gross_return - trade_cost
-        turnover = float(target.sub(w, fill_value=0.0).abs().sum())
+        known_return = float(target @ r_known) + daily_cash * (h - 1) * (1 - invested) - trade_cost
+        turnover = float(target.sub(actual, fill_value=0.0).abs().sum())
         rows.append((t, gross_return, trade_cost, cash_return, net_return, predicted, turnover,
-                     float(target.abs().sum()), float(target.sum()), int((target.abs() > 1e-6).sum()), flat))
-        w = target * (1 + r) / (1 + net_return)     # drifted to the next trade, as a share of the account
+                     float(target.abs().sum()), invested, int((target.abs() > 1e-6).sum()), flat))
+        targets[t] = target
+        # both as shares of the account: what the next decision knows, and what it actually trades from
+        known = target * (1 + r_known) / (1 + known_return)
+        actual = target * (1 + r) / (1 + net_return)
     df = pd.DataFrame(rows, columns=["t", "gross_return", "cost", "cash_return", "net_return", "predicted",
                                      "turnover", "gross", "net", "names", "flat"])
     label = name or baseline or f"{spec.return_model}_{spec.constraints.name}_g{spec.gamma:g}"
-    return DecisionBacktest(label, h, df, {"start": start, "end": end, "baseline": baseline,
-                                           "spec": repr(spec)})
+    return DecisionBacktest(label, h, df, {"start": start, "end": end, "baseline": baseline, "spec": repr(spec)},
+                            pd.DataFrame(targets).T.fillna(0.0))
 
 
 def stock_universe(top_n: int | None = 60) -> Universe:
