@@ -118,12 +118,12 @@ def backtest() -> pd.DataFrame:
     return _dates(df, "date").sort_values(["symbol", "date", "model"]).reset_index(drop=True)
 
 
-def _empty_if_no_files(sql: str, columns: list[str]) -> pd.DataFrame:
+def _empty_if_no_files(sql: str, columns: list[str], params: dict[str, Any] | None = None) -> pd.DataFrame:
     """An external table over a folder with no files yet reads as empty, not as an error."""
     from google.api_core import exceptions as gexc
 
     try:
-        return query(sql)
+        return query(sql, params)
     except (gexc.NotFound, gexc.BadRequest) as exc:
         if "matched no files" in str(exc) or "Not found: Files" in str(exc) or "Not found: URI" in str(exc):
             return pd.DataFrame(columns=columns)
@@ -138,6 +138,25 @@ def forecast_scores() -> pd.DataFrame:
     """Published forecasts graded once their horizon passed (one row per symbol, session, variant)."""
     df = _empty_if_no_files(f"SELECT * EXCEPT (dt) FROM `{{project}}.{ML}.forecast_scores`", SCORE_COLUMNS)
     return _dates(df, "as_of").sort_values(["as_of", "symbol", "variant"]).reset_index(drop=True)
+
+
+RISK_SCORE_COLUMNS = ["as_of", "horizon", "lag", "candidate", "vol_model", "corr_model", "portfolio", "k",
+                      "names", "predicted", "flat", "reported", "realized", "scored_at"]
+
+
+def risk_scores(*, start: str | dt.date | None = None, horizon: int | None = None) -> pd.DataFrame:
+    """The engine's reported risk graded once each holding window passed (vol_pipeline.risk):
+    one row per decision session, horizon, reference book."""
+    where, params = ["TRUE"], {}
+    if start is not None:
+        where.append("as_of >= @start")
+        params["start"] = pd.Timestamp(start).date()
+    if horizon is not None:
+        where.append("horizon = @horizon")
+        params["horizon"] = int(horizon)
+    df = _empty_if_no_files(f"SELECT * EXCEPT (dt) FROM `{{project}}.{ML}.risk_scores` WHERE {' AND '.join(where)}",
+                            RISK_SCORE_COLUMNS, params)
+    return _dates(df, "as_of").sort_values(["horizon", "as_of", "portfolio", "k"]).reset_index(drop=True)
 
 
 def earnings_events() -> pd.DataFrame:

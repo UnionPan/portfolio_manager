@@ -95,6 +95,25 @@ def check_feasible(n: int, constraints: LongOnly | LongShort, f_sum: float = 0.0
                              f"{f_gross:.0%} and the net range needs {max(0.0, lo - f_sum, f_sum - hi):.0%} more")
 
 
+def flat_covariance(cov: pd.DataFrame) -> pd.DataFrame:
+    """The same vols with every pair at the average pairwise correlation (floored at 0).
+
+    The optimizer exploits estimation error in Σ̂: it favors names whose vol is
+    under-forecast and hedges that look better than they turn out to be, so the
+    model understates the risk of the books it builds (docs/portfolio-engine.md,
+    section 9). This check credits a hedge only with the average correlation, so
+    it cannot be exploited the same way; reported risk is the larger of the two.
+    """
+    s = cov.to_numpy()
+    sd = np.sqrt(np.diag(s))
+    n = len(sd)
+    corr = s / np.outer(sd, sd)
+    avg = max(0.0, float((corr.sum() - n) / (n * (n - 1)))) if n > 1 else 0.0
+    flat = np.full((n, n), avg)
+    np.fill_diagonal(flat, 1.0)
+    return pd.DataFrame(flat * np.outer(sd, sd), index=cov.index, columns=cov.columns)
+
+
 def risk_contributions(w: pd.Series, cov: pd.DataFrame) -> pd.Series:
     """Euler decomposition: each name's share of portfolio variance (sums to 1)."""
     names = list(w.index)

@@ -1,4 +1,4 @@
-# ML pipeline: volatility forecasts on GCP
+# ML pipeline: volatility forecasts and risk checks on GCP
 
 The data stays on AWS (collectors, S3, Athena; see `data-pipeline.md`).
 A daily copy lands in GCP, and everything ML happens there.
@@ -8,43 +8,53 @@ AWS lake (S3) --daily 12:30 UTC--> gs://portfolio-manager-lake-mirror --> BigQue
                                                                               |
   Cloud Scheduler                                                             |
     Sat 10:00 ET  --> Cloud Run job vol-train ----------- reads --------------+
-                        walk-forward EWMA vs HAR, log to MLflow,             |
-                        register vol-har vN, move @champion if it beats EWMA |
-                        --> gs://portfolio-manager-lake-ml/backtest/predictions.parquet
+                        per horizon H: walk-forward EWMA vs HAR, log to MLflow,
+                        register vol-har-h<H> vN, move its @champion if it beats EWMA
+                        --> gs://portfolio-manager-lake-ml/backtest/h<H>.parquet
                         --> BigQuery pm_ml.backtest   (every model's walk-forward forecasts)
     Tue-Sat 09:00 ET --> Cloud Run job vol-forecast ----- reads --------------+
-                        load vol-har@champion, forecast every symbol, plus the EWMA baseline
+                        each horizon's @champion and the EWMA baseline, every symbol
                         --> gs://portfolio-manager-lake-ml/forecasts/dt=<session>/forecasts.parquet
-                        --> BigQuery pm_ml.forecasts  (one row per symbol, session and variant)
-    Tue-Sat 09:30 ET --> Cloud Run job vol-evaluate --- grades forecasts whose 3 sessions passed
+                        --> BigQuery pm_ml.forecasts  (one row per symbol, session, horizon and variant)
+    Tue-Sat 09:30 ET --> Cloud Run job vol-evaluate --- grades forecasts whose window has passed
                         --> gs://portfolio-manager-lake-ml/scores/dt=<session>/scores.parquet
-                        --> BigQuery pm_ml.forecast_scores; email if the champion falls behind EWMA
+                        --> BigQuery pm_ml.forecast_scores; email if a champion falls behind EWMA
+    Tue-Sat 10:00 ET --> Cloud Run job risk-evaluate -- the engine's reported risk vs realized
+                        --> gs://portfolio-manager-lake-ml/risk_scores/dt=<session>/h<H>.parquet
+                        --> BigQuery pm_ml.risk_scores; email if reported risk is miscalibrated
+    Sat 12:00 ET  --> Cloud Run job risk-backtest ------ every risk model at every horizon, in MLflow
 
   Dashboard "Volatility" tab (app/backend/vol.py) reads pm_lake + pm_ml through core/bq.py
 
   MLflow (Cloud Run "mlflow" + Neon Postgres + gs://portfolio-manager-lake-mlflow)
-    experiment vol-forecast        one run per training job, a child run per model
+    experiment vol-forecast        one run per training job and horizon, a child run per model
     experiment vol-forecast-daily  one run per forecast job
     experiment vol-forecast-live   one run per scoring job (live QLIKE, champion vs EWMA)
-    model registry vol-har         every trained version; alias champion = the one in use
+    experiment risk-model          one run per risk-backtest (bias and realized risk per model and book)
+    experiment risk-model-live     one run per risk-evaluate (calibration of the reported risk)
+    model registry vol-har-h<H>    every trained version per horizon; alias champion = the one in use
+                                   (vol-har: the 3-session model from before 2026-10-07)
 ```
 
-Code: `core/volmodels.py` (the math, usable from notebooks), `core/bq.py` (BigQuery reads, shared by the jobs and the dashboard) and `pipeline/vol_pipeline/` (the jobs).
-Infrastructure: `pipeline/gcp/ml.tf` (jobs, schedules, bucket, BigQuery tables, service accounts, alert).
+Code: `core/volmodels.py` (the math, usable from notebooks), `core/engine/` (the portfolio engine and its risk backtest, see `portfolio-engine.md`), `core/bq.py` (BigQuery reads, shared by the jobs and the dashboard) and `pipeline/vol_pipeline/` (the jobs).
+Infrastructure: `pipeline/gcp/ml.tf` (jobs, schedules, bucket, BigQuery tables, service accounts, alerts).
 
 ## The model
 
-- **Target:** total variance over the next 3 trading days (the book rebalances every 2-3 days).
+- **Target:** total variance over the holding window, sessions t+2 .. t+1+H for H in 1, 3, 5, 10 and 21 (decide after the close of t, trade at the close of t+1; `portfolio-engine.md`).
+  Each horizon is trained, registered (`vol-har-h<H>`), promoted and scored on its own.
 - **Daily variance:** Garman-Klass from the day's open, high, low and close, plus the squared overnight return.
 - **Unknown days:** a day's variance is NaN when it cannot be measured, and every window touching it is NaN too.
   That covers zero-volume bars (halts, e.g. NBIS suspended Feb 2022 to Oct 2024), a break of more than a week, bad prints (a high or low more than e times beyond the open-close range, e.g. VRT's $3.7M high on 2020-08-24) and IPO days whose open is the offer price.
+- **History start:** bars before a symbol's `history_start` in `pipeline/universe.csv` are dropped (SPAC shells before their merger, e.g. LCID before 2021-07-26).
 - **Candidates:** EWMA (RiskMetrics, lambda 0.94) as the baseline; HAR (log variance on today, the past week and the past month) fit per stock, per stock shrunk toward its sector, or per sector.
-- **Evaluation:** purged walk-forward from 2020-01-02, refitting every 21 sessions on rows whose 3-day target ends before the test block starts.
+- **Evaluation:** purged walk-forward from 2020-01-02, refitting every 21 sessions on rows whose target window ends before the test block starts.
   All candidates are scored with QLIKE on exactly the same rows.
 - **Promotion:** see Evaluation below: the champion's configuration is kept unless a challenger is significantly better, and a new version becomes `champion` only if it beats EWMA significantly and passes sanity checks.
   Every version stays in the registry with its scores and the decision's reasons, so rolling back is moving the alias.
 
-First run (data to 2026-10-02, 178 symbols): HAR shrunk QLIKE 0.351 vs EWMA 0.399, 12% better.
+First run (data to 2026-10-02, 178 symbols, H = 3): HAR shrunk QLIKE 0.351 vs EWMA 0.399, 12% better.
+Per horizon (dry run, 2026-10-07): 0.505 vs 0.557 (H = 1), 0.360 vs 0.409 (3), 0.321 vs 0.369 (5), 0.289 vs 0.340 (10), 0.304 vs 0.364 (21).
 The largest remaining misses are earnings reactions (CRDO, CMG, SWKS) and LCID's 2021 SPAC run.
 An earnings-calendar feature is the obvious next step.
 
@@ -113,7 +123,7 @@ The parent run carries `evaluation.html` (open it in the run's Artifacts), `eval
 
 The decision and its reasons are tags on the run (`decision`, `decision_reasons`) and on the model version.
 
-**Live** (`pipeline/vol_pipeline/evaluate.py`, job `vol-evaluate`, Tue-Sat 09:30 ET): every published forecast whose 3 sessions have closed is graded with the realized variance computed exactly as in training.
+**Live** (`pipeline/vol_pipeline/evaluate.py`, job `vol-evaluate`, Tue-Sat 09:30 ET): every published forecast whose window has closed is graded with the realized variance computed exactly as in training.
 Scores go to `pm_ml.forecast_scores` (one file per forecast session, written once; the newest 5 are rewritten in case a bar was corrected) and the Volatility tab charts them.
 Over the last 20 scored sessions, the champion is compared with EWMA on the same symbols and sessions; if it is worse and EWMA is better with DM p < 0.10 (after at least 10 sessions), the job logs a structured `vol_champion_degraded` warning and Cloud Monitoring emails yp1170@nyu.edu (at most once a day).
 Nothing is rolled back automatically. To roll back after looking at the evidence:
@@ -121,7 +131,7 @@ Nothing is rolled back automatically. To roll back after looking at the evidence
 ```python
 import mlflow
 mlflow.set_tracking_uri("http://127.0.0.1:5055")
-mlflow.MlflowClient().set_registered_model_alias("vol-har", "champion", "<version>")
+mlflow.MlflowClient().set_registered_model_alias("vol-har-h3", "champion", "<version>")
 ```
 
 The next morning's forecast uses that version.
@@ -134,17 +144,24 @@ The next morning's forecast uses that version.
 - **`pm_ml.backtest`:** the latest training run's walk-forward forecasts for every candidate, with the realized `target_var`, one row per symbol, session and model.
   The same file is kept as that run's MLflow artifact `backtest/predictions.parquet`.
 - **`pm_ml.forecast_scores`:** each published forecast once its window has closed: `target_var` (realized), `qlike`, and whether an earnings reaction fell in the window.
+- **`pm_ml.risk_scores`:** the engine's reported risk graded once each holding window closed: per decision session, horizon and reference book, the model's variance (`predicted`), the flat-correlation check (`flat`), what the engine reports (`reported`, the larger) and the realized simple return.
 - **Schema changes:** `FORECASTS_SCHEMA` and `BACKTEST_SCHEMA` in `pipeline/vol_pipeline/settings.py` generate the BigQuery schemas (`python pipeline/gcp/schemas.py`, then `terraform apply`).
   BigQuery reads a column that an older file lacks as NULL, so adding a column never breaks a query, but older rows need a backfill if anything relies on the new column.
+
+**Portfolio risk** (`pipeline/vol_pipeline/risk.py`; findings in `portfolio-engine.md`, section 9).
+`risk-evaluate` (Tue-Sat 10:00 ET) replays the engine's default risk model (HAR shrunk vols × QIS correlations) for every session since 2025 once its window has closed, at every horizon, on reference books (minimum variance, equal weight, discretionary-style and random books), and writes `pm_ml.risk_scores`.
+Over the last 126 sessions, if the whole 90% interval of realized over reported variance for the discretionary-style books lies above 1.5 or below 0.67, it logs `risk_model_miscalibrated` and Cloud Monitoring emails yp1170@nyu.edu.
+`risk-backtest` (Saturday 12:00 ET) compares every risk model since 2020 and logs bias, realized risk and paired tests to MLflow experiment `risk-model`; the tag `challengers` names any model that builds significantly lower-risk minimum-variance books than the default.
 
 ## Dashboard: the Volatility tab
 
 `portfolio-manager start`, then the **Volatility** tab.
+The horizon picker (1, 3, 5, 10 or 21 sessions) switches every number below to that horizon's champion and window.
 
 - **Summary strip:** the latest bars and forecast session, the champion version, backtest QLIKE (champion vs EWMA) and live QLIKE once published forecasts have been realized.
-- **Trading universe** (the `pm_lake.universe` catalog, indexes excluded): your position weight (negative for shorts), the champion's and EWMA's forecasts for the next 3 sessions, realized vol of the last session and the past month, and the forecast's change versus the past month.
+- **Trading universe** (the `pm_lake.universe` catalog, indexes excluded): your position weight (negative for shorts), the champion's and EWMA's forecasts for the holding window, realized vol of the last session and the past month, and the forecast's change versus the past month.
   Sort by any column, filter by sector or search, or show held names only.
-- **Ticker detail:** the chart plots each forecast at the session it was made, against what the next 3 sessions turned out to be (parchment line).
+- **Ticker detail:** the chart plots each forecast at the session it was made, against what its window turned out to be (parchment line).
   Lines are the backtest (each point from a model fit only on earlier data); dots are forecasts published live; the dashed line marks where live forecasts begin.
   Toggle models (with each model's QLIKE on that ticker), daily realized vol and the date range.
   The table below lists the last 10 sessions: forecast (live or backtest), EWMA, realized, and the error.
@@ -161,6 +178,8 @@ With the proxy running, the same code logs to the same MLflow server and reads t
 PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.train                    # registers a version
 PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.train --no-register      # experiment only
 PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.forecast --out ./forecasts   # local files
+PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.risk score --out ./risk_scores
+PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.risk backtest --horizons 3   # logs to risk-model
 ```
 
 From a notebook:
@@ -168,7 +187,7 @@ From a notebook:
 ```python
 import mlflow
 mlflow.set_tracking_uri("http://127.0.0.1:5055")
-model = mlflow.pyfunc.load_model("models:/vol-har@champion")
+model = mlflow.pyfunc.load_model("models:/vol-har-h3@champion")
 model.predict(daily_bars)   # symbol, date, open, high, low, close, volume -> one row per symbol
 ```
 
@@ -187,7 +206,7 @@ Model files are read from GCS with the credentials in `.env` (`GOOGLE_APPLICATIO
 
   Each registered version carries its own copy of `volmodels.py`, so older versions keep predicting the way they were trained.
 - **Forecast columns:** edit `FORECASTS_SCHEMA` in `pipeline/vol_pipeline/settings.py`, run `python pipeline/gcp/schemas.py`, apply.
-- **Roll back the champion:** in the UI (Models -> vol-har -> version -> aliases) or `mlflow.MlflowClient().set_registered_model_alias("vol-har", "champion", "<version>")`.
+- **Roll back a champion:** in the UI (Models -> vol-har-h<H> -> version -> aliases) or `mlflow.MlflowClient().set_registered_model_alias("vol-har-h3", "champion", "<version>")`.
 - **Schedules:** `local.vol_jobs` in `pipeline/gcp/ml.tf` (cron in America/New_York).
 - **Library versions:** the image installs `pipeline/vol_pipeline/requirements.txt`, pinned to `uv.lock`; keep them in step when upgrading.
 
@@ -197,5 +216,6 @@ Cloud Run takes about 2.5 minutes to start a job's container here, whatever the 
 So a training run takes about 6.5 minutes (2.5 start, 2.5 walk-forward on 2 vCPUs, the rest loading and logging) and a forecast about 3.5 minutes for 15 seconds of work.
 The same training takes about 75 seconds on the laptop.
 
-All of it fits in free tiers at this size: under 50,000 vCPU-seconds of Cloud Run jobs a month (the free tier is 180,000), about 30 MB of BigQuery reads a day, and the three free Cloud Scheduler jobs.
+With the risk jobs and five-horizon training it stays inside the free tiers: roughly 90,000 vCPU-seconds of Cloud Run jobs a month (the free tier is 180,000) and well under 1 GB of BigQuery reads a day.
+Five Cloud Scheduler jobs cost $0.20 a month (three are free).
 The project's $5 budget alert covers it.

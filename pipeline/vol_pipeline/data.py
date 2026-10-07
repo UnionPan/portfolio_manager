@@ -64,17 +64,23 @@ def earnings_events(*, source: str = "bigquery") -> pd.DataFrame:
     raise ValueError("source must be 'bigquery' or 'local'")
 
 
-def existing_sessions(uri: str) -> set[str]:
-    """dt=YYYY-MM-DD partitions already written under gs://bucket/prefix or a local folder."""
+def existing_files(uri: str) -> set[str]:
+    """Parquet files under gs://bucket/prefix or a local folder, relative to it (dt=.../name.parquet)."""
     if uri.startswith("gs://"):
         from google.cloud import storage
 
         bucket, _, prefix = uri.removeprefix("gs://").partition("/")
-        names = (b.name for b in storage.Client(project=settings.PROJECT).list_blobs(
-            bucket, prefix=prefix.rstrip("/") + "/"))
-    else:
-        names = (str(p.relative_to(uri)) for p in Path(uri).glob("dt=*/*.parquet")) if Path(uri).exists() else ()
-    return {part.removeprefix("dt=") for name in names for part in name.split("/") if part.startswith("dt=")}
+        prefix = prefix.rstrip("/") + "/"
+        blobs = storage.Client(project=settings.PROJECT).list_blobs(bucket, prefix=prefix)
+        return {b.name.removeprefix(prefix) for b in blobs if b.name.endswith(".parquet")}
+    root = Path(uri)
+    return {str(p.relative_to(root)) for p in root.glob("dt=*/*.parquet")} if root.exists() else set()
+
+
+def existing_sessions(uri: str) -> set[str]:
+    """dt=YYYY-MM-DD partitions already written under gs://bucket/prefix or a local folder."""
+    return {part.removeprefix("dt=") for name in existing_files(uri) for part in name.split("/")
+            if part.startswith("dt=")}
 
 
 def write_parquet(table: pa.Table, uri: str) -> None:

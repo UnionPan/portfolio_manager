@@ -1,13 +1,16 @@
-# The volatility-forecast pipeline (code: pipeline/vol_pipeline).
+# The ML jobs: volatility forecasts and the portfolio engine's risk checks (code: pipeline/vol_pipeline).
 #
-#   Cloud Scheduler --(ml-scheduler identity)--> Cloud Run job "vol-train"     Sat 10:00 ET
-#                                            --> Cloud Run job "vol-forecast"  Tue-Sat 09:00 ET
-#                                            --> Cloud Run job "vol-evaluate"  Tue-Sat 09:30 ET
-#   both jobs run as ml-pipeline:
+#   Cloud Scheduler --(ml-scheduler identity)--> Cloud Run job "vol-train"      Sat 10:00 ET
+#                                            --> Cloud Run job "vol-forecast"   Tue-Sat 09:00 ET
+#                                            --> Cloud Run job "vol-evaluate"   Tue-Sat 09:30 ET
+#                                            --> Cloud Run job "risk-evaluate"  Tue-Sat 10:00 ET
+#                                            --> Cloud Run job "risk-backtest"  Sat 12:00 ET
+#   every job runs as ml-pipeline:
 #     read   BigQuery pm_lake (over gs://<project>-mirror)
 #     track  MLflow (Cloud Run "mlflow", Google ID token) + model files in gs://<project>-mlflow
-#     write  gs://<project>-ml/forecasts/dt=<session>/  ->  BigQuery pm_ml.forecasts
-#            gs://<project>-ml/scores/dt=<session>/     ->  BigQuery pm_ml.forecast_scores
+#     write  gs://<project>-ml/forecasts/dt=<session>/       ->  BigQuery pm_ml.forecasts
+#            gs://<project>-ml/scores/dt=<session>/          ->  BigQuery pm_ml.forecast_scores
+#            gs://<project>-ml/risk_scores/dt=<session>/     ->  BigQuery pm_ml.risk_scores
 #
 # 09:00 ET is after the mirror sync (12:30 UTC = 08:30 EDT / 07:30 EST). Saturday's
 # training runs after Saturday's forecast, so a new champion first forecasts on Tuesday.
@@ -28,27 +31,48 @@ locals {
   vol_jobs = {
     vol-train = {
       module   = "vol_pipeline.train"
+      args     = []
       cpu      = "2"
-      memory   = "4Gi" # ~1 GB peak on a laptop for 180 symbols x 10 years
-      timeout  = "1800s"
+      memory   = "4Gi"   # ~1 GB peak on a laptop for 180 symbols x 10 years
+      timeout  = "3600s" # five horizons, ~8 minutes each
       schedule = "0 10 * * 6"
-      about    = "Weekly: walk-forward comparison, register the best HAR, promote it if it beats EWMA"
+      about    = "Weekly, per horizon: walk-forward comparison, register the best HAR, promote it if it beats EWMA"
     }
     vol-forecast = {
       module   = "vol_pipeline.forecast"
+      args     = []
       cpu      = "1"
       memory   = "1Gi"
       timeout  = "600s"
       schedule = "0 9 * * 2-6"
-      about    = "Daily: next-3-session variance for every symbol from models:/vol-har@champion"
+      about    = "Daily: variance over every holding horizon for every symbol from each horizon's @champion"
     }
     vol-evaluate = {
       module   = "vol_pipeline.evaluate"
+      args     = []
       cpu      = "1"
       memory   = "1Gi"
       timeout  = "600s"
       schedule = "30 9 * * 2-6"
-      about    = "Daily: score published forecasts whose 3 sessions have passed; alert if the champion falls behind EWMA"
+      about    = "Daily: score published forecasts whose window has passed; alert if a champion falls behind EWMA"
+    }
+    risk-evaluate = {
+      module   = "vol_pipeline.risk"
+      args     = ["score"]
+      cpu      = "2"
+      memory   = "4Gi"
+      timeout  = "3600s" # the first run backfills from 2025; later runs take minutes
+      schedule = "0 10 * * 2-6"
+      about    = "Daily: score the engine's reported risk on reference books; alert if it is miscalibrated"
+    }
+    risk-backtest = {
+      module   = "vol_pipeline.risk"
+      args     = ["backtest"]
+      cpu      = "2"
+      memory   = "4Gi"
+      timeout  = "3600s"
+      schedule = "0 12 * * 6"
+      about    = "Weekly: walk-forward comparison of risk models (vol x correlation) at every horizon, in MLflow"
     }
   }
 }
@@ -134,6 +158,27 @@ resource "google_bigquery_table" "forecast_scores" {
   }
 }
 
+resource "google_bigquery_table" "risk_scores" {
+  dataset_id          = google_bigquery_dataset.ml.dataset_id
+  table_id            = "risk_scores"
+  description         = "The portfolio engine's reported risk graded once each holding window passed: predicted, flat-correlation check, reported and realized per decision session, horizon and reference book"
+  deletion_protection = false
+  labels              = local.labels
+
+  external_data_configuration {
+    source_format = "PARQUET"
+    autodetect    = false
+    # generated from vol_pipeline/settings.py by pipeline/gcp/schemas.py
+    schema      = file("${path.module}/schemas/risk_scores.json")
+    source_uris = ["gs://${google_storage_bucket.ml.name}/risk_scores/*"]
+    hive_partitioning_options {
+      mode                     = "CUSTOM"
+      source_uri_prefix        = "gs://${google_storage_bucket.ml.name}/risk_scores/{dt:STRING}"
+      require_partition_filter = false
+    }
+  }
+}
+
 # ---- Identity of the jobs: exactly what they touch --------------------- #
 
 resource "google_service_account" "ml_pipeline" {
@@ -197,7 +242,7 @@ resource "google_cloud_run_v2_job" "vol" {
       max_retries     = 1 # one more try for transient errors (e.g. MLflow cold start)
       containers {
         image = local.vol_image
-        args  = [each.value.module]
+        args  = concat([each.value.module], each.value.args)
         resources {
           limits = {
             cpu    = each.value.cpu
@@ -230,7 +275,7 @@ resource "google_cloud_run_v2_job" "vol" {
 
 resource "google_service_account" "ml_scheduler" {
   account_id   = "ml-scheduler"
-  display_name = "Cloud Scheduler: starts the vol-forecast jobs"
+  display_name = "Cloud Scheduler: starts the ML jobs"
 }
 
 resource "google_cloud_run_v2_job_iam_member" "scheduler_runs_job" {
@@ -272,7 +317,7 @@ resource "google_monitoring_alert_policy" "vol_job_failed" {
   display_name = "vol pipeline: a Cloud Run job execution failed"
   combiner     = "OR"
   documentation {
-    content   = "A vol-train or vol-forecast execution failed after its retry. Console: Cloud Run -> Jobs -> the job -> Executions -> Logs. MLflow keeps the run (status FAILED) with its parameters."
+    content   = "An ML job execution (vol-train, vol-forecast, vol-evaluate, risk-evaluate or risk-backtest) failed after its retry. Console: Cloud Run -> Jobs -> the job -> Executions -> Logs. MLflow keeps the run (status FAILED) with its parameters."
     mime_type = "text/markdown"
   }
   conditions {
@@ -315,6 +360,33 @@ resource "google_monitoring_alert_policy" "vol_champion_degraded" {
     auto_close = "604800s"
   }
   notification_channels = [google_monitoring_notification_channel.email.id]
+}
+
+resource "google_monitoring_alert_policy" "risk_model_miscalibrated" {
+  project      = var.project_id
+  display_name = "portfolio engine: reported risk miscalibrated on live books"
+  combiner     = "OR"
+  documentation {
+    content   = "risk-evaluate found the engine's reported risk off for discretionary-style reference books over the last 126 scored sessions: the whole 90% interval of realized / reported variance lies above 1.5 (understated) or below 0.67 (overstated). Nothing changed on its own. Check MLflow experiment risk-model-live (calibration.csv) and pm_ml.risk_scores; docs/portfolio-engine.md section 9 explains the checks."
+    mime_type = "text/markdown"
+  }
+  conditions {
+    display_name = "risk_model_miscalibrated logged"
+    condition_matched_log {
+      filter = "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"risk-evaluate\" AND jsonPayload.event=\"risk_model_miscalibrated\""
+    }
+  }
+  alert_strategy {
+    notification_rate_limit {
+      period = "86400s" # at most one email a day
+    }
+    auto_close = "604800s"
+  }
+  notification_channels = [google_monitoring_notification_channel.email.id]
+}
+
+output "risk_scores_table" {
+  value = "${var.project_id}.${google_bigquery_dataset.ml.dataset_id}.${google_bigquery_table.risk_scores.table_id}"
 }
 
 output "scores_table" {

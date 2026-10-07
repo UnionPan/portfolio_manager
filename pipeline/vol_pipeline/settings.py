@@ -14,11 +14,14 @@ ML_BUCKET = f"{PROJECT}-ml"
 FORECASTS_URI = f"gs://{ML_BUCKET}/forecasts"
 BACKTEST_DIR = f"gs://{ML_BUCKET}/backtest"                       # h<H>.parquet: latest training run per horizon
 SCORES_URI = f"gs://{ML_BUCKET}/scores"                           # dt=<forecast session>/scores.parquet
+RISK_SCORES_URI = f"gs://{ML_BUCKET}/risk_scores"                 # dt=<decision session>/h<H>.parquet
 
 LOCAL_TRACKING_URI = "http://127.0.0.1:5055"  # `gcloud run services proxy mlflow --port=5055`
 TRAIN_EXPERIMENT = "vol-forecast"
 FORECAST_EXPERIMENT = "vol-forecast-daily"
 LIVE_EXPERIMENT = "vol-forecast-live"
+RISK_EXPERIMENT = "risk-model"                # weekly walk-forward comparison of risk models
+RISK_LIVE_EXPERIMENT = "risk-model-live"      # daily scoring of the engine's reported risk
 CHAMPION = "champion"
 
 # docs/portfolio-engine.md: decide with data through session t, trade at the close
@@ -82,5 +85,23 @@ SCORES_SCHEMA = pa.schema([
     ("target_var", pa.float64()),         # realized over sessions t+1+lag .. t+lag+horizon
     ("qlike", pa.float64()),
     ("earnings_window", pa.bool_()),      # an earnings reaction fell in the window
+    ("scored_at", pa.timestamp("us", tz="UTC")),
+])
+
+# Live scores of the engine's reported risk (vol_pipeline.risk), one file per decision session and horizon.
+RISK_SCORES_SCHEMA = pa.schema([
+    ("as_of", pa.date32()),               # decision session t (data through its close)
+    ("horizon", pa.int64()),              # held over sessions t+1+lag .. t+lag+horizon
+    ("lag", pa.int64()),
+    ("candidate", pa.string()),           # risk model, as in core.engine.backtest.CANDIDATES
+    ("vol_model", pa.string()),
+    ("corr_model", pa.string()),
+    ("portfolio", pa.string()),           # gmv_long_only, gmv_long_short, equal_weight, book, random
+    ("k", pa.int64()),                    # which book of its type
+    ("names", pa.int64()),                # names in the universe that day
+    ("predicted", pa.float64()),          # the model's variance over the window
+    ("flat", pa.float64()),               # the flat-correlation check
+    ("reported", pa.float64()),           # what the engine quotes: the larger of the two
+    ("realized", pa.float64()),           # simple total return over the window
     ("scored_at", pa.timestamp("us", tz="UTC")),
 ])

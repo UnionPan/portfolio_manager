@@ -8,6 +8,10 @@
 !/core/bq.py
 !/core/voleval.py
 !/core/conventions.py
+!/core/covariance.py
+!/core/costs.py
+!/core/black_litterman.py
+!/core/engine/
 !/pipeline/
 /pipeline/*
 !/pipeline/vol_pipeline/

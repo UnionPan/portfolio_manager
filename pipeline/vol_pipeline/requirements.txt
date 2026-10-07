@@ -10,3 +10,9 @@ google-cloud-bigquery[bqstorage]==3.46.1
 google-cloud-storage==3.16.0
 google-auth==2.60.0
 requests==2.34.2
+# the portfolio engine (vol_pipeline.risk)
+cvxpy==1.9.0
+clarabel==0.11.1
+osqp==1.1.1
+scs==3.2.11
+scikit-learn==1.8.0

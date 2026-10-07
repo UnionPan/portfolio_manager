@@ -142,9 +142,11 @@ def best_crp_weights(returns: pd.DataFrame) -> pd.Series:
     x = price_relatives(returns).values
     n = returns.shape[1]
     b = cp.Variable(n, nonneg=True)
-    objective = cp.Maximize(cp.sum(cp.log(x @ b)))
+    # average log growth (same argmax as the sum): keeps the objective O(1), which the
+    # interior-point solver needs to reach full accuracy when the optimum is a corner
+    objective = cp.Maximize(cp.sum(cp.log(x @ b)) / len(x))
     prob = cp.Problem(objective, [cp.sum(b) == 1])
-    prob.solve()
+    prob.solve(solver=cp.CLARABEL)
     if prob.status not in ("optimal", "optimal_inaccurate"):
         raise RuntimeError(f"BCRP solve failed: status={prob.status}")
     return pd.Series(np.asarray(b.value).ravel(), index=returns.columns, name="BCRP")

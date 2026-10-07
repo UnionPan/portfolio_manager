@@ -137,11 +137,27 @@ class PublishedVol:
         return f"published {f['model_name'].iloc[0]} v{f['model_version'].iloc[0]} ({f['variant'].iloc[0]})"
 
 
+@dataclass
+class TrailingVol:
+    """Sample variance of the trailing year of daily total returns, times H: what the
+    dashboard's risk numbers used before the engine (Ledoit-Wolf on a year of returns)."""
+
+    window: int = 252
+    name: str = "trailing"
+
+    def forecast(self, view: MarketView, symbols: list[str], horizon: int) -> pd.Series:
+        return (view.total_returns[symbols].tail(self.window).var() * horizon).reindex(symbols)
+
+    def describe(self, view: MarketView, horizon: int) -> str:
+        return f"trailing {self.window}-session sample variance"
+
+
 VOL_MODELS: dict[str, tuple[Callable[[], Any], str]] = {
     "har_shrunk": (lambda: HarVol("shrunk"), "HAR per stock, shrunk toward its sector (refit monthly)"),
     "har_sector": (lambda: HarVol("sector"), "HAR, one regression per sector (refit monthly)"),
     "har_stock": (lambda: HarVol("stock"), "HAR, one regression per stock (refit monthly)"),
     "ewma": (EwmaVol, "RiskMetrics EWMA, the baseline"),
+    "trailing": (TrailingVol, "trailing 1-year sample variance (the pre-engine method)"),
     "published": (PublishedVol, "the production champion's published forecast (live dates only)"),
 }
 

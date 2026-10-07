@@ -22,7 +22,7 @@ from core import conventions as cv
 from core.costs import CostModel
 from core.engine import models as reg
 from core.engine.market import MarketData, MarketView
-from core.engine.optimize import risk_contributions, solve
+from core.engine.optimize import flat_covariance, risk_contributions, solve
 from core.engine.spec import PortfolioSpec
 
 
@@ -54,7 +54,8 @@ class Decision:
     risk_by_sector: pd.Series
     costs: pd.DataFrame               # per name: trade, spread_cost, borrow_cost
     expected_return: float            # over the window, incl. cash
-    variance: float                   # modeled names only
+    variance: float                   # the optimizer's model, modeled names only
+    variance_flat: float              # every pair at the average correlation (optimize.flat_covariance)
     utility: float
     status: str
     binding: list[str]
@@ -66,8 +67,16 @@ class Decision:
         return (self.weights.reindex(names).fillna(0.0) - self.prev.reindex(names).fillna(0.0)).rename("trade")
 
     @property
+    def variance_reported(self) -> float:
+        """The risk to quote: the larger of the model and the flat-correlation check."""
+        return max(self.variance, self.variance_flat)
+
+    @property
     def vol_annualized(self) -> float:
-        return float(np.sqrt(self.variance * cv.TRADING_DAYS / self.inputs.horizon))
+        return self._annualize(self.variance_reported)
+
+    def _annualize(self, variance: float) -> float:
+        return float(np.sqrt(variance * cv.TRADING_DAYS / self.inputs.horizon))
 
     def table(self) -> pd.DataFrame:
         """One row per name with a position before or after."""
@@ -90,7 +99,8 @@ class Decision:
             "gross": float(self.weights.abs().sum()), "net": float(self.weights.sum()),
             "expected_return": self.expected_return,
             "expected_return_ann": self.expected_return * cv.TRADING_DAYS / h,
-            "vol": float(np.sqrt(self.variance)), "vol_ann": self.vol_annualized,
+            "vol": float(np.sqrt(self.variance_reported)), "vol_ann": self.vol_annualized,
+            "vol_ann_model": self._annualize(self.variance), "vol_ann_flat": self._annualize(self.variance_flat),
             "turnover": float(self.trades.abs().sum()), "cost": float(self.costs[["spread_cost", "borrow_cost"]].sum().sum()),
             "utility": self.utility, "binding": self.binding, "provenance": self.inputs.provenance,
             "dropped": self.inputs.dropped, "frozen": list(self.frozen.index),
@@ -193,6 +203,7 @@ class Engine:
         target = pd.concat([w, frozen])
         x, s = w.to_numpy(), inputs.cov.to_numpy()
         variance = float(x @ s @ x)
+        variance_flat = float(x @ flat_covariance(inputs.cov).to_numpy() @ x)
         expected = inputs.cash + float(inputs.mu @ w)       # cash on everything, plus the excess on w
         marginal = pd.DataFrame({"mu": inputs.mu, "risk": spec.gamma * (s @ x),
                                  "spread": costs.spreads(inputs.symbols),
@@ -202,6 +213,6 @@ class Engine:
         d = Decision(spec=spec, inputs=inputs, weights=target, prev=prev, frozen=frozen, marginal=marginal,
                      risk_by_name=rc, risk_by_sector=rc.groupby(sectors.reindex(rc.index).fillna("Other")).sum(),
                      costs=costs.breakdown(target, prev, spec.horizon), expected_return=expected,
-                     variance=variance, utility=sol.objective, status=sol.status, binding=sol.binding,
-                     sectors=sectors)
+                     variance=variance, variance_flat=variance_flat, utility=sol.objective,
+                     status=sol.status, binding=sol.binding, sectors=sectors)
         return d
