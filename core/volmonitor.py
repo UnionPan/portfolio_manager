@@ -9,7 +9,7 @@ Inputs are what the pipeline publishes (core.bq): daily bars, the latest
 training run's backtest and the published forecasts. Realized volatility uses
 core.volmodels, the same definition the models are trained and scored on, so
 forecast and realized compare like for like. Every vol here is annualized and
-in percent; a forecast made at session t covers sessions t+1 .. t+HORIZON.
+in percent; a forecast made at session t covers sessions t+1+lag .. t+lag+H (lag = 1 by convention).
 """
 
 from __future__ import annotations
@@ -19,9 +19,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from core import conventions as cv
 from core import volmodels as vm
 
-HORIZON = 3
+HORIZON = cv.DEFAULT_HORIZON
 BASELINE = "ewma"
 
 
@@ -30,15 +31,31 @@ def ann_pct(variance: pd.Series | float, days: int) -> pd.Series | float:
     return 100 * vm.annualized_vol(variance, days)
 
 
-def realized(daily: pd.DataFrame, horizon: int = HORIZON) -> pd.DataFrame:
+def realized(daily: pd.DataFrame, horizon: int = HORIZON, lag: int = 0) -> pd.DataFrame:
     """symbol, date and realized vol: that session (1d), the past week and month
-    (mean daily variance), and over the next `horizon` sessions (NaN until known)."""
-    ds = vm.har_features(vm.daily_variance(daily), horizon)
+    (mean daily variance), and over sessions t+1+lag .. t+lag+horizon (NaN until known)."""
+    ds = vm.har_features(vm.daily_variance(daily), horizon, lag=lag)
     return pd.DataFrame({
         "symbol": ds["symbol"], "date": ds["date"],
         "realized_1d": ann_pct(ds["var_d"], 1), "realized_1w": ann_pct(ds["var_w"], 1),
         "realized_1m": ann_pct(ds["var_m"], 1), "realized_next": ann_pct(ds["target"], horizon),
     })
+
+
+def select_lag(df: pd.DataFrame, lag: int) -> pd.DataFrame:
+    """Rows published under one lag convention (rows without a lag used lag 0)."""
+    if df.empty or "horizon" not in df:
+        return df.iloc[:0]
+    lags = df["lag"].fillna(0).astype(int) if "lag" in df else pd.Series(0, index=df.index)
+    return df[lags == lag]
+
+
+def select(df: pd.DataFrame, horizon: int, lag: int) -> pd.DataFrame:
+    """Rows for one horizon and lag (rows without a lag were published with lag 0)."""
+    if df.empty or "horizon" not in df:
+        return df.iloc[:0]
+    lags = df["lag"].fillna(0).astype(int) if "lag" in df else pd.Series(0, index=df.index)
+    return df[(df["horizon"] == horizon) & (lags == lag)]
 
 
 def champion_variant(forecasts: pd.DataFrame) -> str | None:
@@ -90,7 +107,8 @@ def _latest(forecasts: pd.DataFrame, variant: str | None) -> pd.DataFrame:
 
 
 def universe_table(universe: pd.DataFrame, real: pd.DataFrame, forecasts: pd.DataFrame,
-                   scores: pd.DataFrame, weights: dict[str, float] | None = None) -> pd.DataFrame:
+                   scores: pd.DataFrame, weights: dict[str, float] | None = None,
+                   horizon: int = HORIZON) -> pd.DataFrame:
     """One row per universe symbol: position weight, today's forecasts (champion
     and EWMA), recent realized vol, and the champion's backtest QLIKE."""
     champ = champion_variant(forecasts)
@@ -101,7 +119,7 @@ def universe_table(universe: pd.DataFrame, real: pd.DataFrame, forecasts: pd.Dat
     out["weight"] = pd.Series(weights or {}, dtype=float)
     for col, variant in (("forecast", champ), ("ewma", BASELINE)):
         latest = _latest(forecasts, variant).set_index("symbol")
-        out[col] = ann_pct(latest["forecast_var"], HORIZON) if "forecast_var" in latest else np.nan
+        out[col] = ann_pct(latest["forecast_var"], horizon) if "forecast_var" in latest else np.nan
     out["as_of"] = _latest(forecasts, champ).set_index("symbol")["as_of"]
     out["realized_date"] = last_real["date"]
     out["realized_1d"] = last_real["realized_1d"]
@@ -114,14 +132,14 @@ def universe_table(universe: pd.DataFrame, real: pd.DataFrame, forecasts: pd.Dat
 
 
 def ticker_series(symbol: str, real: pd.DataFrame, backtest: pd.DataFrame,
-                  forecasts: pd.DataFrame) -> pd.DataFrame:
+                  forecasts: pd.DataFrame, horizon: int = HORIZON) -> pd.DataFrame:
     """Per session for one symbol: realized vol (that day, over the next HORIZON),
     each model's backtest forecast and each published forecast."""
     r = real[real["symbol"] == symbol].set_index("date")[["realized_1d", "realized_next"]]
     bt = backtest[backtest["symbol"] == symbol]
-    fc = bt.pivot_table(index="date", columns="model", values="forecast_var").pipe(ann_pct, HORIZON)
+    fc = bt.pivot_table(index="date", columns="model", values="forecast_var").pipe(ann_pct, horizon)
     pub = forecasts[forecasts["symbol"] == symbol].pivot_table(index="as_of", columns="variant",
-                                                               values="forecast_var").pipe(ann_pct, HORIZON)
+                                                               values="forecast_var").pipe(ann_pct, horizon)
     out = r.join(fc.add_prefix("backtest:"), how="left").join(pub.add_prefix("published:"), how="left")
     return out.reset_index().rename(columns={"index": "date"})
 

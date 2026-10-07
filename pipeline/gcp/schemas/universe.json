@@ -28,5 +28,10 @@
     "name": "snapshot_date",
     "type": "DATE",
     "mode": "NULLABLE"
+  },
+  {
+    "name": "history_start",
+    "type": "DATE",
+    "mode": "NULLABLE"
   }
 ]

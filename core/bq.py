@@ -81,18 +81,24 @@ def _dates(df: pd.DataFrame, *cols: str) -> pd.DataFrame:
 
 
 def daily_bars(*, start: str | dt.date | None = None) -> pd.DataFrame:
-    """Official daily bars for every non-index symbol, sorted by symbol and date."""
-    where, params = "asset_class != 'index'", {}
+    """Official daily bars for every non-index symbol, sorted by symbol and date, from each
+    symbol's history_start (universe catalog: SPACs before their merger are dropped)."""
+    where, params = "b.asset_class != 'index' AND (u.history_start IS NULL OR b.date >= u.history_start)", {}
     if start is not None:
-        where += " AND date >= @start"
+        where += " AND b.date >= @start"
         params["start"] = pd.Timestamp(start).date()
-    df = query(f"SELECT {', '.join(BAR_COLUMNS)} FROM `{{project}}.{LAKE}.bars_1d` WHERE {where}", params)
+    cols = ", ".join(f"b.{c}" for c in BAR_COLUMNS)
+    df = query(f"SELECT {cols} FROM `{{project}}.{LAKE}.bars_1d` b "
+               f"LEFT JOIN `{{project}}.{LAKE}.universe` u USING (symbol) WHERE {where}", params)
     return _dates(df, "date").sort_values(["symbol", "date"]).reset_index(drop=True)
 
 
 def universe() -> pd.DataFrame:
-    """symbol, name, sector, asset_class: the collection universe."""
-    return query(f"SELECT symbol, name, sector, asset_class FROM `{{project}}.{LAKE}.universe` ORDER BY symbol")
+    """symbol, name, sector, asset_class, history_start: the collection universe."""
+    df = query(f"SELECT symbol, name, sector, asset_class, history_start FROM `{{project}}.{LAKE}.universe` "
+               "ORDER BY symbol")
+    df["history_start"] = pd.to_datetime(df["history_start"])
+    return df
 
 
 def forecasts(*, start: str | dt.date | None = None) -> pd.DataFrame:

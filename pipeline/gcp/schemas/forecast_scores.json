@@ -25,6 +25,16 @@
     "mode": "NULLABLE"
   },
   {
+    "name": "horizon",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "lag",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
     "name": "forecast_var",
     "type": "FLOAT",
     "mode": "NULLABLE"

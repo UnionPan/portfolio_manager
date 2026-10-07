@@ -88,6 +88,14 @@ def test_ticker_series_and_live_scores(world: dict) -> None:
     assert s["published:har_shrunk"].notna().sum() == 6
 
 
+def test_select_by_horizon_and_lag() -> None:
+    df = pd.DataFrame({"horizon": [3, 3, 5, 3], "lag": [1, None, 1, 0], "x": [1, 2, 3, 4]})
+    assert mon.select(df, 3, 1)["x"].tolist() == [1]
+    assert mon.select(df, 3, 0)["x"].tolist() == [2, 4]       # a missing lag means the old convention
+    assert mon.select_lag(df, 1)["x"].tolist() == [1, 3]
+    assert mon.select(pd.DataFrame(), 3, 1).empty
+
+
 def test_live_summary() -> None:
     days = pd.bdate_range("2026-09-01", periods=25)
     scores = pd.concat([pd.DataFrame({"symbol": s, "as_of": days, "variant": v, "qlike": q})

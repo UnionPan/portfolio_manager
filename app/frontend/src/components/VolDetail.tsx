@@ -55,8 +55,8 @@ function RecentTable({ points, champion, horizon }: { points: VolPoint[]; champi
           <th>Session</th>
           <th title="Champion forecast made at this session's close">Forecast</th>
           <th title="EWMA baseline forecast made at this session's close">EWMA</th>
-          <th title={`Realized over the next ${horizon} sessions: what the forecasts aim at`}>
-            Realized next {horizon}
+          <th title={`Realized over the ${horizon} sessions after the next close: what the forecasts aim at`}>
+            Realized ({horizon}d)
           </th>
           <th title="Forecast / realized - 1">Error</th>
           <th title="Realized vol of this session alone">That day</th>
@@ -92,7 +92,7 @@ function RecentTable({ points, champion, horizon }: { points: VolPoint[]; champi
 export default function VolDetail({ symbol, overview, row }: {
   symbol: string; overview: VolOverview; row: VolRow | null;
 }) {
-  const { data, loading, error } = useAsync(() => api.volTicker(symbol), [symbol]);
+  const { data, loading, error } = useAsync(() => api.volTicker(symbol, overview.horizon), [symbol, overview.horizon]);
   const models = overview.models.map((m) => m.name);
   const champion = overview.champion?.variant ?? models.find((m) => m !== "ewma") ?? "ewma";
   const [shown, setShown] = useState<Set<string>>(() => new Set([champion, "ewma"]));
@@ -185,7 +185,7 @@ export default function VolDetail({ symbol, overview, row }: {
                   <Line dataKey="realized_1d" name="Realized, that day" stroke={COL_DAILY} strokeWidth={0.8}
                         dot={false} isAnimationActive={false} />
                 )}
-                <Line dataKey="realized_next" name={`Realized, next ${overview.horizon}`} stroke={COL_REALIZED}
+                <Line dataKey="realized_next" name={`Realized, ${overview.horizon}d window`} stroke={COL_REALIZED}
                       strokeWidth={1.1} dot={false} isAnimationActive={false} />
                 {models.filter((m) => shown.has(m)).map((m) => (
                   <Line key={`bt-${m}`} dataKey={`backtest:${m}`} name={`${MODEL_LABEL(m)} (backtest)`}
@@ -201,7 +201,8 @@ export default function VolDetail({ symbol, overview, row }: {
             </ResponsiveContainer>
           </div>
           <p className="chart-note">
-            Each forecast is plotted at the session it was made and covers the next {overview.horizon} sessions;
+            {`Each forecast is plotted at the session it was made and covers the ${overview.horizon} ` +
+              `session${overview.horizon === 1 ? "" : "s"} after the next close (when you would trade); `}
             the parchment line is what those sessions turned out to be. Lines are the walk-forward backtest
             (each point from a model fit only on earlier data); dots are forecasts the pipeline published live.
           </p>

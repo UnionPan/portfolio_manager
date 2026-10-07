@@ -52,60 +52,77 @@ class Health:
         return self.champion / self.ewma if self.ewma else float("nan")
 
 
+def _lag(forecasts: pd.DataFrame) -> pd.Series:
+    """Rows published before the lag column existed used lag 0 (sessions t+1 .. t+H)."""
+    return forecasts["lag"].fillna(0).astype(int) if "lag" in forecasts else pd.Series(0, index=forecasts.index)
+
+
 def score(forecasts: pd.DataFrame, daily: pd.DataFrame, events: pd.DataFrame | None = None,
           scored_at: pd.Timestamp | None = None) -> pd.DataFrame:
-    """Every published forecast whose horizon has passed, with its realized target and loss."""
+    """Every published forecast whose window has passed, scored against its own
+    horizon and lag, with the realized target and the loss."""
     from core import voleval as ev
     from core import volmodels as vm
 
-    ds = vm.har_features(vm.daily_variance(daily), settings.HORIZON)
-    targets = ds.dropna(subset=["target"])[["symbol", "date", "target"]]
-    m = forecasts.merge(targets, left_on=["symbol", "as_of"], right_on=["symbol", "date"], how="inner")
-    m = m.dropna(subset=["forecast_var"]).rename(columns={"target": "target_var"})
-    m["qlike"] = ev.qlike_rows(m["target_var"], m["forecast_var"])
-    if events is not None and len(events) and len(m):
-        sessions = np.sort(ds["date"].unique())
-        reactions = ev.earnings_reaction_sessions(events, sessions)
-        m["earnings_window"] = ev.earnings_window(m["symbol"], m["as_of"], reactions, sessions, settings.HORIZON)
-    else:
-        m["earnings_window"] = False
-    m["scored_at"] = scored_at or pd.Timestamp.now(tz="UTC")
-    return m[[f.name for f in settings.SCORES_SCHEMA]].sort_values(["as_of", "symbol", "variant"])
+    v = vm.daily_variance(daily)
+    sessions = np.sort(v["date"].unique())
+    reactions = (ev.earnings_reaction_sessions(events, sessions)
+                 if events is not None and len(events) else None)
+    f = forecasts.assign(lag=_lag(forecasts), horizon=forecasts["horizon"].astype(int))
+    parts = []
+    for (h, lag), g in f.groupby(["horizon", "lag"]):
+        ds = vm.har_features(v, int(h), lag=int(lag))
+        targets = ds.dropna(subset=["target"])[["symbol", "date", "target"]]
+        m = g.merge(targets, left_on=["symbol", "as_of"], right_on=["symbol", "date"], how="inner")
+        m = m.dropna(subset=["forecast_var"]).rename(columns={"target": "target_var"})
+        if m.empty:
+            continue
+        m["qlike"] = ev.qlike_rows(m["target_var"], m["forecast_var"])
+        m["earnings_window"] = (ev.earnings_window(m["symbol"], m["as_of"], reactions, sessions, int(h), int(lag))
+                                if reactions is not None else False)
+        parts.append(m)
+    columns = [f.name for f in settings.SCORES_SCHEMA]
+    if not parts:
+        return pd.DataFrame(columns=columns)
+    out = pd.concat(parts, ignore_index=True)
+    out["scored_at"] = scored_at or pd.Timestamp.now(tz="UTC")
+    return out[columns].sort_values(["as_of", "horizon", "symbol", "variant"]).reset_index(drop=True)
 
 
-def health(scores: pd.DataFrame) -> Health | None:
-    """Champion vs EWMA on the last WINDOW scored sessions (same symbols and sessions)."""
+def health(scores: pd.DataFrame, horizon: int) -> Health | None:
+    """Champion vs EWMA for one horizon on its last WINDOW scored sessions (same symbols and sessions)."""
     from core import voleval as ev
 
+    scores = scores[scores["horizon"] == horizon] if len(scores) else scores
     if scores.empty:
         return None
     sessions = np.sort(scores["as_of"].unique())[-WINDOW:]
     recent = scores[scores["as_of"].isin(sessions)]
     champ = recent[recent["variant"] != "ewma"]
     base = recent[recent["variant"] == "ewma"]
-    both = champ.merge(base, on=["symbol", "as_of"], suffixes=("", "_ewma"))
+    both = champ.merge(base, on=["symbol", "as_of", "lag"], suffixes=("", "_ewma"))
     if both.empty:
         return None
-    dm = ev.diebold_mariano(both["qlike_ewma"], both["qlike"], both["as_of"], horizon=settings.HORIZON)
+    dm = ev.diebold_mariano(both["qlike_ewma"], both["qlike"], both["as_of"], horizon=horizon)
     n = int(both["as_of"].nunique())
     p = dm["p_a_better"] if np.isfinite(dm["p_a_better"]) else float("nan")
     degraded = bool(n >= MIN_SESSIONS and both["qlike"].mean() > both["qlike_ewma"].mean() and p < DEGRADED_P)
     return Health(n, float(both["qlike"].mean()), float(both["qlike_ewma"].mean()), p, degraded)
 
 
-def _alert(h: Health, champion: str) -> None:
+def _alert(h: Health, champion: str, horizon: int) -> None:
     """One structured line: Cloud Logging reads `severity`, the alert policy matches `event`."""
     print(json.dumps({
         "severity": "WARNING", "event": DEGRADED_EVENT,
-        "message": (f"vol champion {champion} is worse than EWMA over the last {h.sessions} sessions: "
-                    f"QLIKE {h.champion:.3f} vs {h.ewma:.3f} (DM p={h.p_ewma_better:.3f})"),
-        "champion": champion, "sessions": h.sessions, "qlike_champion": h.champion, "qlike_ewma": h.ewma,
-        "p_ewma_better": h.p_ewma_better,
+        "message": (f"vol champion {champion} (H={horizon}) is worse than EWMA over the last {h.sessions} "
+                    f"sessions: QLIKE {h.champion:.3f} vs {h.ewma:.3f} (DM p={h.p_ewma_better:.3f})"),
+        "champion": champion, "horizon": horizon, "sessions": h.sessions, "qlike_champion": h.champion,
+        "qlike_ewma": h.ewma, "p_ewma_better": h.p_ewma_better,
     }), flush=True)
 
 
 def run(forecasts: pd.DataFrame, daily: pd.DataFrame, *, events: pd.DataFrame | None = None,
-        out: str = settings.SCORES_URI) -> tuple[pd.DataFrame, Health | None]:
+        out: str = settings.SCORES_URI) -> tuple[pd.DataFrame, dict[int, Health]]:
     import mlflow
 
     scores = score(forecasts, daily, events)
@@ -117,38 +134,38 @@ def run(forecasts: pd.DataFrame, daily: pd.DataFrame, *, events: pd.DataFrame | 
             as_of=lambda d: pd.to_datetime(d["as_of"]).dt.date)
         table = pa.Table.from_pandas(part, schema=settings.SCORES_SCHEMA, preserve_index=False)
         data.write_parquet(table, f"{out.rstrip('/')}/dt={s}/scores.parquet")
-    h = health(scores)
-    champion = next((v for v in scores["variant"].unique() if v != "ewma"), None) if len(scores) else None
+    horizons = sorted(int(h) for h in scores["horizon"].unique()) if len(scores) else []
+    healths = {h: x for h in horizons if (x := health(scores, h)) is not None}
 
     mlflow.set_experiment(settings.LIVE_EXPERIMENT)
     latest = sessions[-1] if sessions else None
     with mlflow.start_run(run_name=f"evaluate-{latest or 'nothing-yet'}"):
-        mlflow.set_tags(tracking.context_tags() | {"output": out, "champion_variant": champion or "none"})
-        mlflow.log_params({"window": WINDOW, "min_sessions": MIN_SESSIONS, "degraded_p": DEGRADED_P,
-                           "horizon": settings.HORIZON})
+        mlflow.set_tags(tracking.context_tags() | {"output": out})
+        mlflow.log_params({"window": WINDOW, "min_sessions": MIN_SESSIONS, "degraded_p": DEGRADED_P})
         mlflow.log_metrics({"sessions_scored": len(sessions), "sessions_written": len(set(to_write)),
                             "forecasts_scored": len(scores)})
         if latest is not None:
             day = scores[pd.to_datetime(scores["as_of"]).dt.date == latest]
-            for variant, g in day.groupby("variant"):
-                mlflow.log_metric(f"latest_session/qlike_{variant}", float(g["qlike"].mean()))
+            for (h, variant), g in day.groupby(["horizon", "variant"]):
+                mlflow.log_metric(f"h{h}/latest_session/qlike_{variant}", float(g["qlike"].mean()))
             mlflow.set_tag("latest_session", str(latest))
             mlflow.log_text(day.to_csv(index=False, float_format="%.6g"), "latest_session_scores.csv")
-        if h is not None:
-            mlflow.log_metrics({"window/sessions": h.sessions, "window/qlike_champion": h.champion,
-                                "window/qlike_ewma": h.ewma, "window/ratio": h.ratio})
-            if np.isfinite(h.p_ewma_better):
-                mlflow.log_metric("window/p_ewma_better", h.p_ewma_better)
-            mlflow.set_tag("degraded", str(h.degraded).lower())
-    if h is None:
-        log.info("no forecast has completed its %d-session window yet", settings.HORIZON)
-    else:
-        log.info("%d sessions scored (latest %s); last %d: champion QLIKE %.3f vs EWMA %.3f, DM p(EWMA better)=%s",
-                 len(sessions), latest, h.sessions, h.champion, h.ewma,
-                 f"{h.p_ewma_better:.3f}" if np.isfinite(h.p_ewma_better) else "n/a")
-        if h.degraded:
-            _alert(h, champion or "?")
-    return scores, h
+        for h, x in healths.items():
+            mlflow.log_metrics({f"h{h}/window/sessions": x.sessions, f"h{h}/window/qlike_champion": x.champion,
+                                f"h{h}/window/qlike_ewma": x.ewma, f"h{h}/window/ratio": x.ratio})
+            if np.isfinite(x.p_ewma_better):
+                mlflow.log_metric(f"h{h}/window/p_ewma_better", x.p_ewma_better)
+        mlflow.set_tag("degraded", ",".join(f"h{h}" for h, x in healths.items() if x.degraded) or "none")
+    if not healths:
+        log.info("no forecast has completed its window yet")
+    for h, x in healths.items():
+        log.info("h%d: %d sessions in window: champion QLIKE %.3f vs EWMA %.3f, DM p(EWMA better)=%s",
+                 h, x.sessions, x.champion, x.ewma,
+                 f"{x.p_ewma_better:.3f}" if np.isfinite(x.p_ewma_better) else "n/a")
+        if x.degraded:
+            champion = next((v for v in scores.loc[scores["horizon"] == h, "variant"].unique() if v != "ewma"), "?")
+            _alert(x, champion, h)
+    return scores, healths
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -78,20 +78,22 @@ class FakeVolLoader:
                                         "low": np.minimum(open_, close) * 0.997, "close": close,
                                         "volume": 1000}))
         self._bars = pd.concat(frames, ignore_index=True)
-        real = mon.realized(self._bars).dropna(subset=["realized_1m"])
+        real = mon.realized(self._bars, 3, lag=1).dropna(subset=["realized_1m"])
         last = real["date"].max()
         today = real[real["date"] == last]
         var = (today["realized_1m"] / 100) ** 2 * 3 / 252
         self._forecasts = pd.concat([
             pd.DataFrame({"symbol": today["symbol"], "as_of": last, "forecast_var": var * k,
-                          "variant": v, "model_name": n, "model_version": ver,
+                          "variant": v, "model_name": n, "model_version": ver, "horizon": 3, "lag": lag,
                           "created_at": pd.Timestamp("2026-09-30", tz="UTC")})
-            for v, n, ver, k in (("har_shrunk", "vol-har", "3", 1.0), ("ewma", "ewma", "", 1.1))])
+            for v, n, ver, k, lag in (("har_shrunk", "vol-har-h3", "3", 1.0, 1), ("ewma", "ewma", "", 1.1, 1),
+                                      # published under the old convention: must not show up
+                                      ("har_shrunk", "vol-har", "1", 9.0, None))])
         bt = real.dropna(subset=["realized_next"])
         target = (bt["realized_next"] / 100) ** 2 * 3 / 252
         self._backtest = pd.concat([pd.DataFrame({"symbol": bt["symbol"], "date": bt["date"], "model": m,
                                                   "forecast_var": target * k, "target_var": target,
-                                                  "run_id": "run-1"})
+                                                  "horizon": 3, "lag": 1, "run_id": "run-1"})
                                     for m, k in (("ewma", 1.3), ("har_shrunk", 1.05))])
 
     def daily_bars(self) -> pd.DataFrame:
@@ -112,7 +114,8 @@ class FakeVolLoader:
         return self._backtest
 
     def forecast_scores(self) -> pd.DataFrame:
-        f = self._forecasts.assign(as_of=self._forecasts["as_of"] - pd.Timedelta(days=7))
+        f = self._forecasts[self._forecasts["lag"].notna()]
+        f = f.assign(as_of=f["as_of"] - pd.Timedelta(days=7))
         return f.assign(target_var=f["forecast_var"], qlike=np.where(f["variant"] == "ewma", 0.4, 0.3))
 
 
@@ -170,7 +173,8 @@ def test_vol_overview(tmp_path: Path, synthetic_market: None) -> None:
     r = _client(tmp_path).get("/api/vol/overview")
     assert r.status_code == 200
     body = r.json()
-    assert body["champion"] == {"variant": "har_shrunk", "model_name": "vol-har", "model_version": "3"}
+    assert body["champion"] == {"variant": "har_shrunk", "model_name": "vol-har-h3", "model_version": "3"}
+    assert body["horizon"] == 3 and body["lag"] == 1 and body["horizons"] == [3]
     assert body["data_date"] == body["forecast_date"]
     models = {m["name"]: m for m in body["models"]}
     assert models["har_shrunk"]["is_champion"] and models["ewma"]["is_baseline"]
@@ -195,6 +199,15 @@ def test_vol_ticker(tmp_path: Path, synthetic_market: None) -> None:
     assert last["published:har_shrunk"] is not None and last["realized_next"] is None
     assert any(p["backtest:ewma"] is not None for p in body["points"])
     assert client.get("/api/vol/ticker/ZZZZ").status_code == 404
+
+
+def test_vol_horizons(tmp_path: Path, synthetic_market: None) -> None:
+    client = _client(tmp_path)
+    five = client.get("/api/vol/overview?horizon=5").json()
+    assert five["horizon"] == 5 and five["models"] == [] and five["champion"] is None
+    assert all(r["forecast"] is None for r in five["rows"])          # nothing published for H=5 yet
+    assert client.get("/api/vol/overview?horizon=7").status_code == 400
+    assert client.get("/api/vol/ticker/NVDA?horizon=5").json()["horizon"] == 5
 
 
 def test_vol_data_is_cached_until_refresh(tmp_path: Path, synthetic_market: None) -> None:

@@ -59,6 +59,23 @@ def test_unmeasurable_days_are_nan() -> None:
         assert not complete.index.isin(range(i - 3, i + 22)).any()
 
 
+def test_trim_history_drops_bars_before_history_start() -> None:
+    df = pd.concat([_bars("SPAC", [10.0] * 10), _bars("OLD", [5.0] * 10)], ignore_index=True)
+    starts = {"SPAC": pd.Timestamp("2024-01-09"), "OLD": None}
+    out = vm.trim_history(df, starts)
+    assert out[out.symbol == "SPAC"]["date"].min() == pd.Timestamp("2024-01-09")
+    assert len(out[out.symbol == "OLD"]) == 10
+    assert vm.trim_history(df, None) is df
+
+
+def test_har_features_lag_skips_the_execution_session() -> None:
+    v = pd.DataFrame({"symbol": "A", "date": pd.bdate_range("2024-01-02", periods=30),
+                      "var": np.arange(1, 31, dtype=float)})
+    ds = vm.har_features(v, horizon=3, lag=1)
+    assert ds.loc[0, "target"] == 3 + 4 + 5        # sessions t+2 .. t+4
+    assert ds["target"].isna().sum() == 4 and ds.attrs["lag"] == 1
+
+
 def test_har_features_target_is_next_h_days() -> None:
     v = pd.DataFrame({"symbol": "A", "date": pd.bdate_range("2024-01-02", periods=30),
                       "var": np.arange(1, 31, dtype=float)})
@@ -127,6 +144,21 @@ def test_walk_forward_never_trains_on_overlapping_labels() -> None:
     for cutoff, test_start in zip(seen, preds.groupby((preds["date"].diff() > pd.Timedelta(days=5)).cumsum())["date"].min(), strict=False):
         gap = np.searchsorted(dates, np.datetime64(test_start)) - np.searchsorted(dates, np.datetime64(cutoff))
         assert gap >= 4   # horizon (3) + 1 session between last label and the test block
+
+
+def test_walk_forward_purge_accounts_for_the_lag() -> None:
+    v = _simulate_har("A", (-1.0, 0.3, 0.3, 0.25), 400, 4)
+    ds = vm.har_features(v, horizon=5, lag=1)
+    dates = np.sort(ds["date"].unique())
+    seen = []
+
+    def spy(train: pd.DataFrame) -> vm.HarFit:
+        seen.append(train["date"].max())
+        return vm.fit_har(train, pooling="stock", min_obs=50)
+
+    vm.walk_forward(ds, spy, start=dates[300], step=20)
+    gap = np.searchsorted(dates, dates[300]) - np.searchsorted(dates, np.datetime64(seen[0]))
+    assert gap >= 5 + 1 + 1        # the last training target (t+2 .. t+6) ends before the test block
 
 
 def test_qlike_and_ewma() -> None:

@@ -114,14 +114,14 @@ def earnings_reaction_sessions(events: pd.DataFrame, sessions: Any) -> pd.DataFr
 
 
 def earnings_window(symbols: pd.Series, dates: pd.Series, reactions: pd.DataFrame,
-                    sessions: Any, horizon: int = 3) -> np.ndarray:
-    """True where an earnings reaction falls in sessions t+1 .. t+horizon."""
+                    sessions: Any, horizon: int = 3, lag: int = 0) -> np.ndarray:
+    """True where an earnings reaction falls in sessions t+1+lag .. t+lag+horizon."""
     sessions = np.sort(np.asarray(pd.to_datetime(pd.Series(sessions).unique())))
     pos = np.searchsorted(sessions, np.asarray(pd.to_datetime(dates), dtype="datetime64[ns]"))
     react = set(zip(reactions["symbol"], pd.to_datetime(reactions["session"]), strict=True))
     out = np.zeros(len(pos), dtype=bool)
     syms = np.asarray(symbols)
-    for k in range(1, horizon + 1):
+    for k in range(1 + lag, lag + horizon + 1):
         idx = pos + k
         ok = idx < len(sessions)
         nxt = np.where(ok, idx, 0)

@@ -1,11 +1,18 @@
 """Weekly training: compare models out of sample, register the best HAR, maybe promote it.
 
-    python -m vol_pipeline.train                    # BigQuery data (laptop or Cloud Run)
+    python -m vol_pipeline.train                    # every horizon, BigQuery data
+    python -m vol_pipeline.train --horizons 3,5     # some horizons
     python -m vol_pipeline.train --source local     # the local lake instead of BigQuery
     python -m vol_pipeline.train --no-register      # log the comparison only
 
-MLflow experiment "vol-forecast" gets one parent run per training job and one
-child run per candidate:
+One training run per holding horizon H (settings.HORIZONS), each with its
+own registered model vol-har-h<H> and @champion. Targets follow the engine's
+convention (docs/portfolio-engine.md): total variance over sessions
+t+2 .. t+1+H, because trades happen at the close of the session after the
+decision.
+
+MLflow experiment "vol-forecast" gets one parent run per horizon and one child
+run per candidate:
 
     ewma         RiskMetrics EWMA, lambda 0.94: the baseline to beat
     har_stock    HAR, one regression per stock
@@ -114,12 +121,12 @@ def _sector_table(scores: pd.DataFrame) -> pd.DataFrame:
     return scores[cols].T.rename(index=lambda c: c.removeprefix("qlike_"))
 
 
-def _incumbent() -> str | None:
+def _incumbent(name: str) -> str | None:
     """The candidate name of the current champion's configuration, if any."""
     import mlflow
 
     try:
-        mv = mlflow.MlflowClient().get_model_version_by_alias(settings.MODEL_NAME, settings.CHAMPION)
+        mv = mlflow.MlflowClient().get_model_version_by_alias(name, settings.CHAMPION)
     except mlflow.exceptions.MlflowException:  # no registered model or no champion yet
         return None
     return f"har_{mv.tags['pooling']}" if "pooling" in mv.tags else None
@@ -143,26 +150,30 @@ def _model_metrics(row: pd.Series) -> dict[str, float]:
     return out
 
 
-def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settings.EVAL_START,
-        register: bool = True, dataset_source: str | None = None,
-        backtest_out: str | None = settings.BACKTEST_URI, events: pd.DataFrame | None = None) -> Result:
+def run(daily: pd.DataFrame, universe: pd.DataFrame, *, horizon: int = settings.DEFAULT_HORIZON,
+        lag: int = settings.LAG, eval_start: str = settings.EVAL_START, register: bool = True,
+        dataset_source: str | None = None, backtest_dir: str | None = settings.BACKTEST_DIR,
+        events: pd.DataFrame | None = None) -> Result:
+    """Train, evaluate and maybe promote the model for one holding horizon.
+    backtest_dir=None skips publishing the walk-forward predictions."""
     import mlflow
 
     from vol_pipeline import plots
 
     sectors = dict(zip(universe["symbol"], universe["sector"], strict=True))
-    ds = vm.har_features(vm.daily_variance(daily), settings.HORIZON)
+    ds = vm.har_features(vm.daily_variance(daily), horizon, lag=lag)
+    name = settings.model_name(horizon)
     data_end = ds["date"].max().date()
     names = [c.name for c in CANDIDATES]
 
     mlflow.set_experiment(settings.TRAIN_EXPERIMENT)
-    with mlflow.start_run(run_name=f"train-{data_end}",
+    with mlflow.start_run(run_name=f"train-h{horizon}-{data_end}",
                           description="Walk-forward comparison of EWMA and HAR poolings, "
                                       "then a refit of the chosen HAR on all data.") as parent:
         mlflow.set_tags(tracking.context_tags())
         _log_code()
         mlflow.log_params({
-            "horizon": settings.HORIZON, "eval_start": eval_start, "refit_every": STEP,
+            "horizon": horizon, "lag": lag, "model_name": name, "eval_start": eval_start, "refit_every": STEP,
             "data_start": ds["date"].min().date(), "data_end": data_end,
             "n_symbols": ds["symbol"].nunique(), "n_rows": len(ds),
             "min_obs": vm.MIN_OBS, "shrink_k": vm.SHRINK_K, "dm_alpha": ev.DM_ALPHA,
@@ -174,9 +185,9 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settin
 
         wide, seconds = walk_forward_all(ds, sectors, eval_start)
         scores = score_all(wide, sectors)
-        if backtest_out:
-            _publish_backtest(wide, parent.info.run_id, backtest_out)
-        a = assess.assess(wide, ds, names, horizon=settings.HORIZON, events=events)
+        if backtest_dir:
+            _publish_backtest(wide, parent.info.run_id, settings.backtest_uri(horizon, backtest_dir), horizon, lag)
+        a = assess.assess(wide, ds, names, horizon=horizon, lag=lag, events=events)
         for c in CANDIDATES:
             s = scores.loc[c.name]
             with mlflow.start_run(run_name=c.name, nested=True, description=c.description):
@@ -193,14 +204,14 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settin
 
         har = scores.drop(index=BASELINE)
         winner = str(har["qlike"].idxmin())
-        incumbent = _incumbent() if register else None
+        incumbent = _incumbent(name) if register else None
         chosen = assess.decide(a, winner=winner, incumbent=incumbent, sanity=[]).chosen
         pooling = next(c.pooling for c in CANDIDATES if c.name == chosen)
         final = vm.fit_har(ds, sectors, pooling=pooling)
-        latest = vm.forecast_latest(final, daily, settings.HORIZON)
+        latest = vm.forecast_latest(final, daily, horizon)
         latest = latest[latest["date"] == latest["date"].max()].set_index("symbol")["forecast_var"]
         decision = assess.decide(a, winner=winner, incumbent=incumbent,
-                                 sanity=ev.sanity_failures(final, latest, settings.HORIZON))
+                                 sanity=ev.sanity_failures(final, latest, horizon))
         best, base = float(a.table.loc[chosen, "qlike"]), float(a.table.loc[BASELINE, "qlike"])
         log.info("winner %s, chosen %s: QLIKE %.4f vs EWMA %.4f (%+.1f%%); %s",
                  winner, chosen, best, base, 100 * (best / base - 1), "; ".join(decision.reasons))
@@ -215,32 +226,35 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, eval_start: str = settin
         mlflow.log_text(assess.report_html(a, decision, {
             "data": f"{ds['date'].min().date()} .. {data_end}, {ds['symbol'].nunique()} symbols",
             "test period": f"{wide['date'].min().date()} .. {wide['date'].max().date()}, {len(wide):,} forecasts per model",
-            "data_end": data_end, "winner (lowest QLIKE)": winner, "incumbent": incumbent or "none",
+            "data_end": data_end, "horizon": horizon,
+            "target window": f"sessions t+{1 + lag} .. t+{lag + horizon} after the forecast date",
+            "winner (lowest QLIKE)": winner, "incumbent": incumbent or "none",
         }), "evaluation.html")
         sector_tab = _sector_table(scores)
         mlflow.log_figure(plots.qlike_by_sector(sector_tab), "plots/qlike_by_sector.png")
         symbols = [s for s in PLOT_SYMBOLS if s in set(wide["symbol"])] or list(wide["symbol"].unique()[:3])
-        mlflow.log_figure(plots.forecast_vs_realized(wide, symbols, [chosen, BASELINE], settings.HORIZON),
+        mlflow.log_figure(plots.forecast_vs_realized(wide, symbols, [chosen, BASELINE], horizon),
                           "plots/forecast_vs_realized.png")
-        mlflow.log_figure(plots.calibration(wide, [chosen, BASELINE], settings.HORIZON), "plots/calibration.png")
+        mlflow.log_figure(plots.calibration(wide, [chosen, BASELINE], horizon), "plots/calibration.png")
         mlflow.log_text(final.coefs.to_csv(index=False, float_format="%.6g"), "coefficients.csv")
 
         version = None
         promoted = False
         if register:
-            version = _log_and_register(final, pooling, daily, chosen=chosen, a=a, decision=decision,
+            version = _log_and_register(final, pooling, daily, name=name, horizon=horizon, lag=lag,
+                                        chosen=chosen, a=a, decision=decision,
                                         eval_start=eval_start, data_end=str(data_end))
             if decision.promote:
-                mlflow.MlflowClient().set_registered_model_alias(settings.MODEL_NAME, settings.CHAMPION, version)
+                mlflow.MlflowClient().set_registered_model_alias(name, settings.CHAMPION, version)
                 promoted = True
-                log.info("%s version %s is now @%s", settings.MODEL_NAME, version, settings.CHAMPION)
+                log.info("%s version %s is now @%s", name, version, settings.CHAMPION)
             else:
                 log.warning("version %s not promoted; @%s unchanged", version, settings.CHAMPION)
             mlflow.set_tags({"model_version": version, "promoted": str(promoted).lower()})
         return Result(parent.info.run_id, scores, winner, chosen, version, promoted, decision.reasons, a)
 
 
-def _publish_backtest(wide: pd.DataFrame, run_id: str, uri: str) -> None:
+def _publish_backtest(wide: pd.DataFrame, run_id: str, uri: str, horizon: int, lag: int) -> None:
     """Every candidate's walk-forward forecasts, long format: to `uri` (BigQuery
     pm_ml.backtest reads the GCS file) and as this run's artifact backtest/."""
     import mlflow
@@ -251,7 +265,7 @@ def _publish_backtest(wide: pd.DataFrame, run_id: str, uri: str) -> None:
     long = wide.melt(id_vars=["symbol", "date", "target"], value_vars=[c.name for c in CANDIDATES],
                      var_name="model", value_name="forecast_var")
     long = long.rename(columns={"target": "target_var"}).assign(
-        date=lambda d: d["date"].dt.date, run_id=run_id)
+        date=lambda d: d["date"].dt.date, run_id=run_id, horizon=horizon, lag=lag)
     table = pa.Table.from_pandas(long[settings.BACKTEST_SCHEMA.names], schema=settings.BACKTEST_SCHEMA,
                                  preserve_index=False)
     data.write_parquet(table, uri)
@@ -270,14 +284,16 @@ def _log_code() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         for name, files in {"vol_pipeline": sorted(Path(__file__).parent.glob("*.py")),
-                            "core": [Path(vm.__file__).with_name(f) for f in ("bq.py", "voleval.py", "volmodels.py")]}.items():
+                            "core": [Path(vm.__file__).with_name(f)
+                                     for f in ("bq.py", "conventions.py", "voleval.py", "volmodels.py")]}.items():
             (Path(tmp) / name).mkdir()
             for f in files:
                 shutil.copy(f, Path(tmp) / name / f.name)
         mlflow.log_artifacts(tmp, "code")
 
 
-def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, chosen: str,
+def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, name: str, horizon: int,
+                      lag: int, chosen: str,
                       a: assess.Assessment, decision: assess.Decision, eval_start: str, data_end: str) -> str:
     import mlflow
     import pyarrow as pa
@@ -295,7 +311,7 @@ def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, chos
 
         symbol = "SPY" if "SPY" in set(daily["symbol"]) else daily["symbol"].value_counts().idxmax()
         example = daily[daily["symbol"] == symbol].tail(40).reset_index(drop=True)
-        signature = infer_signature(example, vm.forecast_latest(fit, example, settings.HORIZON))
+        signature = infer_signature(example, vm.forecast_latest(fit, example, horizon))
         if signature.inputs.input_names() != list(example.columns):  # MLflow falls back to "any" on errors
             raise RuntimeError(f"could not infer the model signature: {signature}")
         info = mlflow.pyfunc.log_model(
@@ -303,40 +319,44 @@ def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, chos
             python_model=str(here / "vol_model.py"),
             artifacts={"coefs": str(coefs)},
             code_paths=[str(volcore)],
-            model_config={"horizon": settings.HORIZON, "pooling": pooling},
+            model_config={"horizon": horizon, "lag": lag, "pooling": pooling},
             signature=signature,
             input_example=example,
             pip_requirements=[f"mlflow-skinny=={mlflow.__version__}", f"numpy=={np.__version__}",
                               f"pandas=={pd.__version__}", f"pyarrow=={pa.__version__}"],
-            registered_model_name=settings.MODEL_NAME,
+            registered_model_name=name,
         )
     version = str(info.registered_model_version)
     client = mlflow.MlflowClient()
     client.update_registered_model(
-        settings.MODEL_NAME,
-        description=f"{settings.HORIZON}-day total variance forecast per symbol from daily bars "
-                    "(HAR on Garman-Klass + overnight variance). Input: daily bars; output: "
-                    "forecast_var and annualized forecast_vol. @champion feeds the daily forecast job.")
+        name,
+        description=f"Total variance over a {horizon}-session holding window per symbol, from daily bars "
+                    f"(HAR on Garman-Klass + overnight variance). The window is sessions t+{1 + lag} .. "
+                    f"t+{lag + horizon} after the last bar (docs/portfolio-engine.md). Input: daily bars; "
+                    "output: forecast_var and annualized forecast_vol. @champion feeds the daily forecast job.")
     best, base = float(a.table.loc[chosen, "qlike"]), float(a.table.loc[BASELINE, "qlike"])
     p = float(a.table.loc[chosen, "dm_p_vs_ewma"])
     client.update_model_version(
-        settings.MODEL_NAME, version,
+        name, version,
         description=f"{chosen}: QLIKE {best:.4f} vs EWMA {base:.4f} out of sample from {eval_start} "
                     f"(DM p {assess.fmt_p(p)}); fit on data to {data_end}. "
                     f"{'Promoted' if decision.promote else 'Not promoted'}: {'; '.join(decision.reasons)}"[:4900])
     for key, value in {"pooling": pooling, "qlike": f"{best:.4f}", "qlike_ewma": f"{base:.4f}",
                        "dm_p_vs_ewma": assess.fmt_p(p), "decision": "promote" if decision.promote else "hold",
+                       "horizon": str(horizon), "lag": str(lag),
                        "eval_start": eval_start, "data_end": data_end}.items():
-        client.set_model_version_tag(settings.MODEL_NAME, version, key, value)
+        client.set_model_version_tag(name, version, key, value)
     return version
 
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source", choices=["bigquery", "local"], default="bigquery")
+    ap.add_argument("--horizons", default=",".join(map(str, settings.HORIZONS)),
+                    help="comma-separated holding horizons in sessions")
     ap.add_argument("--eval-start", default=settings.EVAL_START)
     ap.add_argument("--no-register", action="store_true")
-    ap.add_argument("--backtest-out", default=settings.BACKTEST_URI,
+    ap.add_argument("--backtest-dir", default=settings.BACKTEST_DIR,
                     help="where to publish the walk-forward predictions ('' to skip)")
     args = ap.parse_args(argv)
 
@@ -352,10 +372,19 @@ def main(argv: list[str] | None = None) -> None:
         log.warning("no earnings calendar (%s); skipping earnings slices", exc)
         events = None
     source = f"gs://{settings.PROJECT}-mirror/bars_1d/" if args.source == "bigquery" else None
-    result = run(daily, universe, eval_start=args.eval_start, register=not args.no_register,
-                 dataset_source=source, backtest_out=args.backtest_out or None, events=events)
-    log.info("run %s: winner %s, chosen %s, version %s, promoted %s",
-             result.run_id, result.winner, result.chosen, result.model_version, result.promoted)
+    failed = {}
+    for horizon in (int(h) for h in args.horizons.split(",")):
+        try:
+            result = run(daily, universe, horizon=horizon, eval_start=args.eval_start,
+                         register=not args.no_register, dataset_source=source,
+                         backtest_dir=args.backtest_dir or None, events=events)
+            log.info("h%d run %s: winner %s, chosen %s, version %s, promoted %s", horizon,
+                     result.run_id, result.winner, result.chosen, result.model_version, result.promoted)
+        except Exception as exc:  # train the other horizons, then fail the job
+            log.exception("horizon %d failed", horizon)
+            failed[horizon] = repr(exc)[:300]
+    if failed:
+        raise RuntimeError(f"training failed for horizons {sorted(failed)}: {failed}")
 
 
 if __name__ == "__main__":

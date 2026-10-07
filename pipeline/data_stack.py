@@ -79,7 +79,7 @@ DIVIDENDS_COLUMNS = [
 ]
 UNIVERSE_COLUMNS = [
     ("symbol", "string"), ("name", "string"), ("asset_class", "string"), ("sector", "string"),
-    ("reason", "string"), ("snapshot_date", "date"),
+    ("reason", "string"), ("snapshot_date", "date"), ("history_start", "date"),
 ]
 
 

@@ -793,3 +793,11 @@ def test_dividends_handler_writes_and_carries_over_failures(pipeline, monkeypatc
     with pytest.raises(RuntimeError, match="kept the previous table"):
         handlers.dividends({})
     assert pipeline["deps"].lake.get(lake.DIVIDENDS_FILE).num_rows == len(rows)
+
+
+def test_universe_history_start() -> None:
+    from pm_pipeline.universe import load_universe
+
+    u = {i.symbol: i for i in load_universe()}
+    assert u["OKLO"].history_start == date(2024, 5, 10) and u["LCID"].history_start == date(2021, 7, 26)
+    assert u["NVDA"].history_start is None

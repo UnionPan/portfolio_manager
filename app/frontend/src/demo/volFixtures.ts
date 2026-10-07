@@ -77,16 +77,16 @@ function series(symbol: string): VolPoint[] {
   });
 }
 
-export function demoVolTicker(symbol: string): VolTicker {
+export function demoVolTicker(symbol: string, horizon = 3): VolTicker {
   const u = UNIVERSE.find((x) => x[0] === symbol) ?? UNIVERSE[0];
   return {
-    symbol: u[0], name: u[1], sector: u[2], horizon: 3, champion: "har_shrunk",
+    symbol: u[0], name: u[1], sector: u[2], horizon, lag: 1, champion: "har_shrunk",
     qlike: { ewma: 0.41, har_stock: 0.37, har_shrunk: 0.35, har_sector: 0.36 },
     points: series(u[0]),
   };
 }
 
-export function demoVolOverview(): VolOverview {
+export function demoVolOverview(horizon = 3): VolOverview {
   const rows: VolRow[] = UNIVERSE.map(([symbol, name, sector]) => {
     const pts = series(symbol);
     const last = pts[pts.length - 1];
@@ -103,7 +103,7 @@ export function demoVolOverview(): VolOverview {
     };
   });
   return {
-    horizon: 3, data_date: "2026-10-02", forecast_date: "2026-10-02",
+    horizon, lag: 1, horizons: [1, 3, 5, 10, 21], data_date: "2026-10-02", forecast_date: "2026-10-02",
     loaded_at: "2026-10-03T13:05:00+00:00",
     champion: { variant: "har_shrunk", model_name: "vol-har", model_version: "3" },
     models: [

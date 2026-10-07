@@ -71,10 +71,11 @@ export const api = {
     DEMO_MODE ? demo(demoResearchResult) : postJSON<AgentResult>("/api/research", { query }),
   rebalance: (query: string) =>
     DEMO_MODE ? demo(demoRebalanceResult) : postJSON<AgentResult>("/api/rebalance", { query }),
-  volOverview: () => (DEMO_MODE ? demo(demoVolOverview()) : getJSON<VolOverview>("/api/vol/overview")),
-  volTicker: (symbol: string) =>
+  volOverview: (horizon = 3) =>
+    DEMO_MODE ? demo(demoVolOverview(horizon)) : getJSON<VolOverview>(`/api/vol/overview?horizon=${horizon}`),
+  volTicker: (symbol: string, horizon = 3) =>
     DEMO_MODE
-      ? demo(demoVolTicker(symbol))
-      : getJSON<VolTicker>(`/api/vol/ticker/${encodeURIComponent(symbol)}`),
+      ? demo(demoVolTicker(symbol, horizon))
+      : getJSON<VolTicker>(`/api/vol/ticker/${encodeURIComponent(symbol)}?horizon=${horizon}`),
   volRefresh: () => (DEMO_MODE ? demo({ ok: true }) : postJSON<{ ok: boolean }>("/api/vol/refresh", {})),
 };

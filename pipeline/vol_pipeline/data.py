@@ -26,8 +26,14 @@ def daily_bars(*, start: str | dt.date | None = None, source: str = "bigquery") 
     if source == "local":
         from core import store
 
-        df = store.daily_bars(start=start, con=store.duck())
+        con = store.duck()
+        df = store.daily_bars(start=start, con=con)
         df = df.loc[df["asset_class"] != "index", bq.BAR_COLUMNS]
+        uni = store.universe(con=con)
+        if "history_start" in uni:
+            from core import volmodels as vm
+
+            df = vm.trim_history(df, uni.set_index("symbol")["history_start"])
         df["date"] = pd.to_datetime(df["date"]).astype("datetime64[ns]")
         return df.sort_values(["symbol", "date"]).reset_index(drop=True)
     raise ValueError("source must be 'bigquery' or 'local'")

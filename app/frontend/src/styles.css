@@ -315,3 +315,8 @@ button.ghost:disabled { opacity: 0.5; cursor: progress; }
   color: var(--muted); border: 1px solid var(--rule); border-radius: 2px; padding: 0 4px;
 }
 .vol-tag.live { color: var(--forest); border-color: var(--forest); }
+
+.vol-horizons { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; }
+.vol-horizons .label { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.7px; }
+.vol-horizons .sub { color: var(--muted); font-size: 11.5px; font-family: var(--font-mono); }
+.chip:disabled { opacity: 0.35; cursor: not-allowed; }

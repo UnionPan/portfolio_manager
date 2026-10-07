@@ -6,21 +6,35 @@ import os
 
 import pyarrow as pa
 
+from core import conventions
+
 PROJECT = os.environ.get("GOOGLE_CLOUD_PROJECT", "portfolio-manager-lake")
 LAKE_DATASET = "pm_lake"
 ML_BUCKET = f"{PROJECT}-ml"
 FORECASTS_URI = f"gs://{ML_BUCKET}/forecasts"
-BACKTEST_URI = f"gs://{ML_BUCKET}/backtest/predictions.parquet"  # latest training run, overwritten
+BACKTEST_DIR = f"gs://{ML_BUCKET}/backtest"                       # h<H>.parquet: latest training run per horizon
 SCORES_URI = f"gs://{ML_BUCKET}/scores"                           # dt=<forecast session>/scores.parquet
 
 LOCAL_TRACKING_URI = "http://127.0.0.1:5055"  # `gcloud run services proxy mlflow --port=5055`
 TRAIN_EXPERIMENT = "vol-forecast"
 FORECAST_EXPERIMENT = "vol-forecast-daily"
 LIVE_EXPERIMENT = "vol-forecast-live"
-MODEL_NAME = "vol-har"
 CHAMPION = "champion"
 
-HORIZON = 3                   # trading days: the book rebalances every 2-3 days
+# docs/portfolio-engine.md: decide with data through session t, trade at the close
+# of t+1, hold H sessions. Vol targets therefore cover sessions t+2 .. t+1+H.
+HORIZONS, DEFAULT_HORIZON, LAG = conventions.HORIZONS, conventions.DEFAULT_HORIZON, conventions.LAG
+LEGACY_MODEL = "vol-har"      # before 2026-10-07: H = 3, lag 0 (sessions t+1 .. t+3)
+
+
+def model_name(horizon: int) -> str:
+    """One registered model per horizon, each with its own @champion."""
+    return f"vol-har-h{horizon}"
+
+
+def backtest_uri(horizon: int, directory: str = BACKTEST_DIR) -> str:
+    return f"{directory.rstrip('/')}/h{horizon}.parquet"
+
 EVAL_START = "2020-01-02"     # walk-forward test period starts here
 FORECAST_LOOKBACK_DAYS = 400  # calendar days of bars the forecast reads: HAR needs 22 sessions,
                               # the EWMA baseline ~a year to forget its starting value
@@ -28,8 +42,9 @@ FORECAST_LOOKBACK_DAYS = 400  # calendar days of bars the forecast reads: HAR ne
 # One file per session under forecasts/dt=YYYY-MM-DD/ (`dt` comes from the folder).
 FORECASTS_SCHEMA = pa.schema([
     ("symbol", pa.string()),
-    ("as_of", pa.date32()),               # last session used; the forecast covers the next HORIZON
-    ("horizon", pa.int64()),
+    ("as_of", pa.date32()),               # last session used (t)
+    ("horizon", pa.int64()),              # H: the forecast covers sessions t+1+lag .. t+lag+H
+    ("lag", pa.int64()),                  # 1 since 2026-10-07; null in older files (meaning 0)
     ("forecast_var", pa.float64()),       # total variance over the horizon
     ("forecast_vol", pa.float64()),       # annualized
     ("var_d", pa.float64()),
@@ -47,7 +62,9 @@ BACKTEST_SCHEMA = pa.schema([
     ("symbol", pa.string()),
     ("date", pa.date32()),                # forecast made at this session's close
     ("model", pa.string()),               # candidate: ewma, har_stock, har_shrunk, har_sector
-    ("forecast_var", pa.float64()),       # total variance over the next HORIZON sessions
+    ("horizon", pa.int64()),
+    ("lag", pa.int64()),
+    ("forecast_var", pa.float64()),       # total variance over sessions t+1+lag .. t+lag+horizon
     ("target_var", pa.float64()),         # what was realized over those sessions
     ("run_id", pa.string()),              # the MLflow training run
 ])
@@ -59,8 +76,10 @@ SCORES_SCHEMA = pa.schema([
     ("variant", pa.string()),             # har_shrunk, ewma, ...
     ("model_name", pa.string()),
     ("model_version", pa.string()),
+    ("horizon", pa.int64()),
+    ("lag", pa.int64()),
     ("forecast_var", pa.float64()),
-    ("target_var", pa.float64()),         # realized over the next HORIZON sessions
+    ("target_var", pa.float64()),         # realized over sessions t+1+lag .. t+lag+horizon
     ("qlike", pa.float64()),
     ("earnings_window", pa.bool_()),      # an earnings reaction fell in the window
     ("scored_at", pa.timestamp("us", tz="UTC")),

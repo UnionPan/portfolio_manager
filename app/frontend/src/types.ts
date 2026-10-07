@@ -103,7 +103,9 @@ export interface VolRow {
 }
 
 export interface VolOverview {
-  horizon: number;
+  horizon: number;           // H: the forecast covers sessions t+1+lag .. t+lag+H
+  lag: number;               // 1: trade at the next session's close (docs/portfolio-engine.md)
+  horizons: number[];        // horizons with published forecasts or a backtest
   data_date: string | null;
   forecast_date: string | null;
   loaded_at: string;
@@ -129,6 +131,7 @@ export interface VolTicker {
   name: string;
   sector: string;
   horizon: number;
+  lag: number;
   champion: string | null;
   qlike: Record<string, number>;
   points: VolPoint[];

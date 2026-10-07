@@ -13,7 +13,9 @@ variance on log variance today, over the past week and the past month.
 
 A day's variance is unknown (NaN) when it cannot be measured: the first day
 of a history, the first day after a break of more than a week (trading halts,
-suspensions), or a bar with a bad print. Every rolling window that touches an
+suspensions), or a bar with a bad print. Bars before a symbol's history_start
+(a SPAC trading as a cash trust before its merger) are dropped up front with
+trim_history. Every rolling window that touches an
 unknown day is NaN too, so no feature or target spans a halt or a bad tick.
 
 Three ways to fit HAR:
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -82,18 +85,35 @@ def daily_variance(daily: pd.DataFrame) -> pd.DataFrame:
     return df[["symbol", "date", "close", "overnight_ret", "gk", "var"]]
 
 
+def trim_history(daily: pd.DataFrame, history_start: Any) -> pd.DataFrame:
+    """Drop each symbol's bars before its history_start (a mapping or Series symbol -> date;
+    missing or null = keep everything). Used for SPACs, which traded as a cash trust
+    pinned near $10 before becoming the company (universe catalog, history_start)."""
+    starts = pd.Series(history_start, dtype="object").dropna() if history_start is not None else pd.Series(dtype="object")
+    if starts.empty:
+        return daily
+    start = pd.to_datetime(daily["symbol"].map(starts))
+    keep = start.isna() | (pd.to_datetime(daily["date"]) >= start)
+    return daily[keep.to_numpy()]
+
+
 def har_features(var: pd.DataFrame, horizon: int = 3, *, week: int = 5,
-                 month: int = 22) -> pd.DataFrame:
+                 month: int = 22, lag: int = 0) -> pd.DataFrame:
     """Add var_d / var_w / var_m (today, 5-day and 22-day means) and `target`,
-    the total variance over the next `horizon` days. Incomplete rows are NaN."""
+    the total variance over sessions t+1+lag .. t+lag+horizon. Incomplete rows are NaN.
+
+    lag = 1 is the portfolio engine's convention (docs/portfolio-engine.md):
+    decide with data through session t, trade at the close of t+1, hold
+    through t+1+horizon."""
     df = var.sort_values(["symbol", "date"]).reset_index(drop=True).copy()
     g = df.groupby("symbol")["var"]
     df["var_d"] = df["var"]
     df["var_w"] = g.transform(lambda s: s.rolling(week, min_periods=week).mean())
     df["var_m"] = g.transform(lambda s: s.rolling(month, min_periods=month).mean())
     df["target"] = g.transform(
-        lambda s: s[::-1].rolling(horizon, min_periods=horizon).sum()[::-1].shift(-1))
+        lambda s: s[::-1].rolling(horizon, min_periods=horizon).sum()[::-1].shift(-1 - lag))
     df.attrs["horizon"] = horizon
+    df.attrs["lag"] = lag
     return df
 
 
@@ -226,15 +246,16 @@ def fit_har(train: pd.DataFrame, sectors: dict[str, str] | None = None, *,
 
 def walk_forward(ds: pd.DataFrame, fit: Callable[[pd.DataFrame], HarFit] | None,
                  start: str | pd.Timestamp, *, step: int = 21,
-                 horizon: int | None = None) -> pd.DataFrame:
+                 horizon: int | None = None, lag: int | None = None) -> pd.DataFrame:
     """Out-of-sample forecasts, refitting every `step` trading days.
 
     Each test block starts at session T; the model is fit only on rows whose
-    target window ends before T (date <= T - horizon - 1 sessions), so no
-    training label overlaps the test period. `fit=None` evaluates EWMA, which
+    target window ends before T (date <= T - horizon - lag - 1 sessions), so
+    no training label overlaps the test period. `fit=None` evaluates EWMA, which
     needs no fitting. Returns symbol, date, target, forecast for test rows.
     """
     horizon = horizon or ds.attrs.get("horizon", 3)
+    lag = ds.attrs.get("lag", 0) if lag is None else lag
     dates = np.sort(ds["date"].unique())
     start_i = int(np.searchsorted(dates, np.datetime64(pd.Timestamp(start))))
     complete = ds.dropna(subset=[*FEATURES, "target"])
@@ -248,7 +269,7 @@ def walk_forward(ds: pd.DataFrame, fit: Callable[[pd.DataFrame], HarFit] | None,
         if fit is None:
             f = ewma.loc[test.index]
         else:
-            cutoff = dates[i - horizon - 1]
+            cutoff = dates[i - horizon - lag - 1]
             model = fit(complete[complete["date"] <= cutoff])
             f = model.predict(test)
         out.append(pd.DataFrame({"symbol": test["symbol"], "date": test["date"],

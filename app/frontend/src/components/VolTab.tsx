@@ -12,8 +12,8 @@ type SortKey = "symbol" | "weight" | "forecast" | "ewma" | "realized_1d" | "real
 const COLUMNS: { key: SortKey; label: string; title: string }[] = [
   { key: "symbol", label: "Ticker", title: "Symbol (hover for the name)" },
   { key: "weight", label: "Pos", title: "Share of the account; negative = short" },
-  { key: "forecast", label: "Fcst", title: "Champion forecast for the next 3 sessions, annualized" },
-  { key: "ewma", label: "EWMA", title: "Baseline forecast for the next 3 sessions, annualized" },
+  { key: "forecast", label: "Fcst", title: "Champion forecast for the holding window, annualized" },
+  { key: "ewma", label: "EWMA", title: "Baseline forecast for the holding window, annualized" },
   { key: "realized_1d", label: "Last", title: "Realized vol of the latest session, annualized" },
   { key: "realized_1m", label: "1M", title: "Realized vol over the past month (22 sessions), annualized" },
   { key: "vs_1m", label: "Δ 1M", title: "Forecast vs the past month: above 0 means vol is expected to rise" },
@@ -42,6 +42,30 @@ function defaultSymbol(data: VolOverview): string | null {
   return data.rows.find((r) => r.symbol === "SPY")?.symbol ?? data.rows[0]?.symbol ?? null;
 }
 
+const ALL_HORIZONS = [1, 3, 5, 10, 21];
+
+function HorizonPicker({ data, horizon, onChange }: {
+  data: VolOverview; horizon: number; onChange: (h: number) => void;
+}) {
+  return (
+    <div className="vol-horizons">
+      <span className="label">Holding horizon</span>
+      <div className="chips">
+        {ALL_HORIZONS.map((h) => (
+          <button key={h} className={`chip range ${h === horizon ? "on" : ""}`} onClick={() => onChange(h)}
+                  title={data.horizons.includes(h) ? `${h} sessions` : `${h} sessions: no model trained yet`}
+                  disabled={!data.horizons.includes(h) && h !== horizon}>
+            {h}d
+          </button>
+        ))}
+      </div>
+      <span className="sub">
+        trade at the next close, hold {horizon} session{horizon === 1 ? "" : "s"} (sessions t+{1 + data.lag}..t+{data.lag + horizon})
+      </span>
+    </div>
+  );
+}
+
 function Summary({ data, onRefresh, refreshing }: { data: VolOverview; onRefresh: () => void; refreshing: boolean }) {
   const champ = data.models.find((m) => m.is_champion);
   const base = data.models.find((m) => m.is_baseline);
@@ -56,7 +80,7 @@ function Summary({ data, onRefresh, refreshing }: { data: VolOverview; onRefresh
       <div className="metric">
         <div className="label">Forecast made</div>
         <div className="value">{data.forecast_date ?? "—"}</div>
-        <div className="sub">covers the next {data.horizon} sessions</div>
+        <div className="sub">for the {data.horizon} session{data.horizon === 1 ? "" : "s"} after the next close</div>
       </div>
       <div className="metric">
         <div className="label">Champion</div>
@@ -219,8 +243,9 @@ function LivePanel({ data }: { data: VolOverview }) {
 /** Forecast vs realized volatility for the trading universe (vol pipeline on GCP). */
 export default function VolTab() {
   const [reload, setReload] = useState(0);
+  const [horizon, setHorizon] = useState(3);
   const [refreshing, setRefreshing] = useState(false);
-  const { data, loading, error } = useAsync(() => api.volOverview(), [reload]);
+  const { data, loading, error } = useAsync(() => api.volOverview(horizon), [reload, horizon]);
   const [selected, setSelected] = useState<string | null>(null);
 
   const refresh = async () => {
@@ -240,12 +265,13 @@ export default function VolTab() {
   const symbol = selected ?? defaultSymbol(data);
   return (
     <div>
+      <HorizonPicker data={data} horizon={horizon} onChange={setHorizon} />
       <Summary data={data} onRefresh={refresh} refreshing={refreshing} />
       <LivePanel data={data} />
       <div className="vol-grid">
         <UniverseTable rows={data.rows} selected={symbol} onSelect={setSelected} />
         {symbol && (
-          <VolDetail key={`${symbol}-${reload}`} symbol={symbol} overview={data}
+          <VolDetail key={`${symbol}-${reload}-${horizon}`} symbol={symbol} overview={data}
                      row={data.rows.find((r) => r.symbol === symbol) ?? null} />
         )}
       </div>

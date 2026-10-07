@@ -16,27 +16,58 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException
 
+from core import conventions as cv
 from core import volmonitor as mon
 
 CACHE_SECONDS = 30 * 60  # bars and forecasts change once a day; Refresh reloads on demand
 
 
-@dataclass(frozen=True)
+@dataclass
 class Frames:
+    """Everything loaded from BigQuery, plus per-horizon views built on first use."""
+
     universe: pd.DataFrame
-    real: pd.DataFrame          # core.volmonitor.realized
+    daily: pd.DataFrame
+    forecasts: pd.DataFrame
+    backtest: pd.DataFrame
+    live: pd.DataFrame          # pm_ml.forecast_scores
+    loaded_at: dt.datetime
+    monotonic: float
+    views: dict[int, View] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def horizons(self) -> list[int]:
+        """Horizons with current-convention forecasts or a backtest."""
+        have = set(mon.select_lag(self.forecasts, cv.LAG)["horizon"].dropna().astype(int))
+        have |= set(mon.select_lag(self.backtest, cv.LAG)["horizon"].dropna().astype(int))
+        return sorted(h for h in have if h in cv.HORIZONS)
+
+    def view(self, horizon: int) -> View:
+        with self.lock:
+            if horizon not in self.views:
+                bt = mon.select(self.backtest, horizon, cv.LAG)
+                self.views[horizon] = View(
+                    horizon=horizon, real=mon.realized(self.daily, horizon, cv.LAG),
+                    forecasts=mon.select(self.forecasts, horizon, cv.LAG), backtest=bt,
+                    scores=mon.model_scores(bt) if len(bt) else pd.DataFrame(),
+                    live=mon.select(self.live, horizon, cv.LAG))
+            return self.views[horizon]
+
+
+@dataclass(frozen=True)
+class View:
+    horizon: int
+    real: pd.DataFrame          # core.volmonitor.realized for this horizon
     forecasts: pd.DataFrame
     backtest: pd.DataFrame
     scores: pd.DataFrame        # core.volmonitor.model_scores (backtest QLIKE)
-    live: pd.DataFrame          # pm_ml.forecast_scores (published forecasts, graded)
-    loaded_at: dt.datetime
-    monotonic: float
+    live: pd.DataFrame
 
 
 class VolData:
@@ -69,9 +100,8 @@ class VolData:
             jobs = {name: pool.submit(getattr(loader, name))
                     for name in ("daily_bars", "universe", "forecasts", "backtest", "forecast_scores")}
             got = {name: job.result() for name, job in jobs.items()}
-        return Frames(universe=got["universe"], real=mon.realized(got["daily_bars"]),
-                      forecasts=got["forecasts"], backtest=got["backtest"],
-                      scores=mon.model_scores(got["backtest"]), live=got["forecast_scores"],
+        return Frames(universe=got["universe"], daily=got["daily_bars"], forecasts=got["forecasts"],
+                      backtest=got["backtest"], live=got["forecast_scores"],
                       loaded_at=dt.datetime.now(dt.UTC), monotonic=self._clock())
 
 
@@ -82,51 +112,60 @@ def _frames_or_503(data: VolData) -> Frames:
         raise HTTPException(status_code=503, detail=f"volatility data unavailable: {exc}") from exc
 
 
+def _horizon(f: Frames, horizon: int) -> int:
+    if horizon not in cv.HORIZONS:
+        raise HTTPException(status_code=400, detail=f"horizon must be one of {list(cv.HORIZONS)}")
+    return horizon
+
+
 def _day(ts: Any) -> str | None:
     return None if ts is None or pd.isna(ts) else pd.Timestamp(ts).strftime("%Y-%m-%d")
 
 
-def overview(f: Frames, weights: dict[str, float]) -> dict[str, Any]:
-    champ = mon.champion_variant(f.forecasts)
-    champ_rows = f.forecasts[f.forecasts["variant"] == champ]
+def overview(f: Frames, weights: dict[str, float], horizon: int = cv.DEFAULT_HORIZON) -> dict[str, Any]:
+    v = f.view(horizon)
+    champ = mon.champion_variant(v.forecasts)
+    champ_rows = v.forecasts[v.forecasts["variant"] == champ]
     latest = champ_rows[champ_rows["as_of"] == champ_rows["as_of"].max()]
-    live = mon.live_summary(f.live)
+    live = mon.live_summary(v.live)
     models = []
-    for name in sorted(f.backtest["model"].unique()):
+    for name in sorted(v.backtest["model"].unique()) if len(v.backtest) else []:
         models.append({"name": name, "is_champion": name == champ, "is_baseline": name == mon.BASELINE,
-                       "qlike_backtest": round(float(f.scores.loc["", name]), 4),
+                       "qlike_backtest": round(float(v.scores.loc["", name]), 4),
                        "live": live["by_variant"].get(name)})
-    table = mon.universe_table(f.universe, f.real, f.forecasts, f.scores, weights)
+    table = mon.universe_table(f.universe, v.real, v.forecasts, v.scores, weights, horizon=horizon)
     held = {s for s, w in weights.items() if s != "CASH" and w}
     return {
-        "horizon": mon.HORIZON,
-        "data_date": _day(f.real["date"].max()),
+        "horizon": horizon, "lag": cv.LAG, "horizons": f.horizons(),
+        "data_date": _day(v.real["date"].max()),
         "forecast_date": _day(latest["as_of"].max()) if not latest.empty else None,
         "loaded_at": f.loaded_at.isoformat(timespec="seconds"),
         "champion": None if latest.empty else {
             "variant": champ, "model_name": str(latest["model_name"].iloc[0]),
             "model_version": str(latest["model_version"].iloc[0])},
         "models": models,
-        "backtest": {"run_id": str(f.backtest["run_id"].iloc[0]) if len(f.backtest) else None,
-                     "start": _day(f.backtest["date"].min()), "end": _day(f.backtest["date"].max())},
+        "backtest": {"run_id": str(v.backtest["run_id"].iloc[0]) if len(v.backtest) else None,
+                     "start": _day(v.backtest["date"].min()) if len(v.backtest) else None,
+                     "end": _day(v.backtest["date"].max()) if len(v.backtest) else None},
         "rows": mon.records(table),
+        "held_outside_universe": sorted(held - set(f.universe["symbol"])),
         "live_daily": live["daily"],
         "live_window": live["window"],
-        "held_outside_universe": sorted(held - set(f.universe["symbol"])),
     }
 
 
-def ticker(f: Frames, symbol: str) -> dict[str, Any]:
+def ticker(f: Frames, symbol: str, horizon: int = cv.DEFAULT_HORIZON) -> dict[str, Any]:
+    v = f.view(horizon)
     symbol = symbol.upper()
     meta = f.universe[f.universe["symbol"] == symbol]
     if meta.empty:
         raise HTTPException(status_code=404, detail=f"{symbol} is not in the trading universe")
-    series = mon.ticker_series(symbol, f.real, f.backtest, f.forecasts)
-    scores = f.scores.loc[symbol].dropna() if symbol in f.scores.index else pd.Series(dtype=float)
+    series = mon.ticker_series(symbol, v.real, v.backtest, v.forecasts, horizon=horizon)
+    scores = v.scores.loc[symbol].dropna() if symbol in v.scores.index else pd.Series(dtype=float)
     return {
         "symbol": symbol, "name": meta["name"].iloc[0], "sector": meta["sector"].iloc[0],
-        "horizon": mon.HORIZON, "champion": mon.champion_variant(f.forecasts),
-        "qlike": {k: round(float(v), 4) for k, v in scores.items()},
+        "horizon": horizon, "lag": cv.LAG, "champion": mon.champion_variant(v.forecasts),
+        "qlike": {k: round(float(x), 4) for k, x in scores.items()},
         "points": mon.records(series),
     }
 
@@ -139,12 +178,14 @@ def register(app: FastAPI, data: VolData, weights: Callable[[], dict[str, float]
             return {}
 
     @app.get("/api/vol/overview")
-    def vol_overview() -> dict[str, Any]:
-        return overview(_frames_or_503(data), safe_weights())
+    def vol_overview(horizon: int = cv.DEFAULT_HORIZON) -> dict[str, Any]:
+        f = _frames_or_503(data)
+        return overview(f, safe_weights(), _horizon(f, horizon))
 
     @app.get("/api/vol/ticker/{symbol}")
-    def vol_ticker(symbol: str) -> dict[str, Any]:
-        return ticker(_frames_or_503(data), symbol)
+    def vol_ticker(symbol: str, horizon: int = cv.DEFAULT_HORIZON) -> dict[str, Any]:
+        f = _frames_or_503(data)
+        return ticker(f, symbol, _horizon(f, horizon))
 
     @app.post("/api/vol/refresh")
     def vol_refresh() -> dict[str, Any]:

@@ -45,7 +45,7 @@ class Decision:
     reasons: list[str] = field(default_factory=list)
 
 
-def assess(wide: pd.DataFrame, ds: pd.DataFrame, models: list[str], *, horizon: int = 3,
+def assess(wide: pd.DataFrame, ds: pd.DataFrame, models: list[str], *, horizon: int = 3, lag: int = 0,
            events: pd.DataFrame | None = None) -> Assessment:
     w = wide.reset_index(drop=True)
     losses = pd.DataFrame({m: ev.qlike_rows(w["target"], w[m]) for m in models})
@@ -61,7 +61,7 @@ def assess(wide: pd.DataFrame, ds: pd.DataFrame, models: list[str], *, horizon: 
         reactions = ev.earnings_reaction_sessions(events, sessions)
         earnings_from = pd.Timestamp(events["report_date"].min())
         covered = (dates >= earnings_from).to_numpy()
-        earn = np.where(covered, ev.earnings_window(w["symbol"], dates, reactions, sessions, horizon), False)
+        earn = np.where(covered, ev.earnings_window(w["symbol"], dates, reactions, sessions, horizon, lag), False)
 
     rows, dm = {}, {}
     for m in models:
@@ -186,14 +186,14 @@ def report_html(a: Assessment, d: Decision, context: dict[str, Any]) -> str:
     regime_share = ", ".join(f"{x:.0%}" for x in shares.get("calm/normal/stressed", []))
     return f"""<!doctype html><html><head><meta charset="utf-8"><title>Vol model evaluation</title>
 <style>{_CSS}</style></head><body>
-<h1>Vol model evaluation · {html.escape(str(context.get("data_end", "")))}</h1>
+<h1>Vol model evaluation · H = {html.escape(str(context.get("horizon", "?")))} sessions · {html.escape(str(context.get("data_end", "")))}</h1>
 <div class="box"><b>Decision:</b> register <b>{html.escape(d.chosen)}</b>, {verdict}.<ul>
 {''.join(f"<li>{html.escape(r)}</li>" for r in d.reasons)}</ul></div>
 <table>{ctx}</table>
 <h2>Out-of-sample scores (purged walk-forward, identical rows)</h2>
 {_table(main, best_low={"QLIKE", "sizing miss (rms log)", f"breach ≥{ev.BREACH}x"})}
 <p class="note">QLIKE: 0 is perfect, lower is better. DM p: one-sided Diebold-Mariano p-value that the model
-beats EWMA (per-session averages, Newey-West errors for the overlapping 3-session targets). MZ: regression of
+beats EWMA (per-session averages, Newey-West errors for the overlapping {context.get("horizon", "multi")}-session targets). MZ: regression of
 log realized on log forecast; slope 1 is calibrated. realized/forecast: 1 means unbiased in variance.
 Sizing miss: typical log gap between realized and forecast vol if positions were sized to the forecast;
 breach: share of windows whose realized vol exceeded the forecast by {ev.BREACH}x or more.</p>

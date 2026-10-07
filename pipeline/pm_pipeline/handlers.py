@@ -307,7 +307,7 @@ def compact_quotes(lk: lake.Lake, day: date) -> int:
 def _universe_table(universe: list[Instrument], today: date) -> pa.Table:
     return lake.to_table([{
         "symbol": i.symbol, "name": i.name, "asset_class": i.asset_class,
-        "sector": i.sector, "reason": i.reason, "snapshot_date": today,
+        "sector": i.sector, "reason": i.reason, "snapshot_date": today, "history_start": i.history_start,
     } for i in universe], lake.UNIVERSE_SCHEMA)
 
 

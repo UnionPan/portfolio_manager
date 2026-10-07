@@ -111,6 +111,7 @@ UNIVERSE_SCHEMA = pa.schema([
     ("sector", pa.string()),
     ("reason", pa.string()),
     ("snapshot_date", pa.date32()),
+    ("history_start", pa.date32()),  # first session as today's company (SPACs); null = all history
 ])
 
 DIVIDENDS_SCHEMA = pa.schema([
