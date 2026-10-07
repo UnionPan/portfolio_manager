@@ -22,6 +22,7 @@ FORECAST_EXPERIMENT = "vol-forecast-daily"
 LIVE_EXPERIMENT = "vol-forecast-live"
 RISK_EXPERIMENT = "risk-model"                # weekly walk-forward comparison of risk models
 RISK_LIVE_EXPERIMENT = "risk-model-live"      # daily scoring of the engine's reported risk
+DECISION_EXPERIMENT = "decision-backtest"     # weekly: what each return model earns net of costs
 CHAMPION = "champion"
 
 # docs/portfolio-engine.md: decide with data through session t, trade at the close

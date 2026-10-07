@@ -191,3 +191,70 @@ The default stays HAR × QIS.
 **Live.**
 The `risk-evaluate` job scores the default model every session since 2025 at every horizon (`pm_ml.risk_scores`, MLflow `risk-model-live`).
 If the whole 90% interval of realized over reported variance for the discretionary-style books, over the last 126 sessions, lies above 1.5 or below 0.67, it emails the single alert address.
+
+## 10. Return models and net performance (measured)
+
+**Signals** (`core/engine/signals.py`): 12-1 and 6-1 month momentum, 5-day reversal, distance from the 52-week high, low volatility.
+A score at t uses returns up to t, and a name needs a year of history to be scored.
+
+**Do they predict returns?**
+Rank IC between the score at t and R over t+2 .. t+1+H, stocks with a year of history, every session from 2020-01 to 2026-09, with HAC t-statistics:
+
+| Signal | H=1 | H=3 | H=5 | H=10 | H=21 |
+|---|---|---|---|---|---|
+| 12-1 momentum | 0.021 (t 3.6) | 0.028 (2.9) | 0.030 (2.5) | 0.033 (2.1) | 0.035 (1.7) |
+| 6-1 momentum | 0.019 (3.5) | 0.025 (2.8) | 0.027 (2.4) | 0.027 (1.8) | 0.027 (1.5) |
+| 52-week high | 0.014 (2.5) | 0.015 (1.7) | 0.017 (1.5) | 0.018 (1.2) | 0.026 (1.4) |
+| 5-day reversal | 0.010 (2.0) | 0.014 (1.9) | 0.005 (0.7) | 0.005 (0.5) | 0.008 (0.8) |
+| low volatility | 0.006 (0.9) | 0.000 (0.0) | -0.002 (-0.2) | -0.005 (-0.3) | -0.004 (-0.2) |
+
+- Momentum is the only signal whose IC is positive in both 2020-22 and 2023-26 and survives sector neutralization.
+- With 60 signal and horizon combinations tested (including sector-neutral versions), a couple of |t| > 2 are expected by chance; only momentum at H=1 clears a Bonferroni bar.
+  Momentum gets the benefit of the doubt because it is a documented prior, not a discovery from this data.
+
+**How the engine uses a signal.**
+Grinold: α_i = IC × σ_{i,H} × z_i.
+The IC is not a constant.
+A decision at t uses the signal's own rank ICs whose windows had closed by t, shrunk by the evidence: mean × (1 - 1/t²), zero while t ≤ 1 or with under a year of IC history, and never flipped in sign (`signals.usable_ic`).
+The provenance names the IC used, so a signal whose record fades switches itself off.
+
+**Does it earn money net of costs?**
+`core/engine/decisions.py` replays a policy every H sessions: decide on data through t, trade at the next close paying half-spreads and borrow, hold H sessions, let the book drift, repeat.
+Universe: the 60 most liquid stocks with a year of history at each date; 2020-01 to 2026-09; γ = 5 unless noted; long-only books at most 10% per name; long/short books gross 150%, net 0-100%, at most 10% per name.
+The weekly `decision-backtest` job keeps this current in MLflow.
+
+At H = 5:
+
+| Policy | Net return | Vol | Sharpe | Max drawdown | Turnover | Cost |
+|---|---|---|---|---|---|---|
+| equal weight | 25.0% | 26.7% | 0.82 | -43.5% | 3.2x | 0.1% |
+| inverse vol | 22.1% | 22.2% | 0.83 | -36.1% | 6.5x | 0.1% |
+| minimum variance | 12.9% | 15.3% | 0.61 | -24.4% | 9.9x | 0.1% |
+| momentum, long-only | 28.3% | 23.5% | 1.01 | -27.7% | 11.2x | 0.2% |
+| momentum, long/short | 16.9% | 21.9% | 0.64 | -22.2% | 18.2x | 1.1% |
+| momentum, long/short, γ = 2 | 28.0% | 27.4% | 0.90 | -23.5% | 18.3x | 1.2% |
+| reversal, long/short | -2.5% | 14.3% | -0.39 | -36.1% | 86x | 2.2% |
+
+Differences in net return per year, paired by window (HAC t in brackets):
+
+| Comparison | H | 2020-26 | 2020-22 | 2023-26 |
+|---|---|---|---|---|
+| momentum long-only vs minimum variance | 5 | +14.5% (2.4) | +7.7% (0.9) | +20.0% (2.4) |
+| momentum long-only vs minimum variance | 21 | +11.0% (2.4) | +8.9% (1.2) | +12.8% (2.2) |
+| momentum long-only vs equal weight | 5 | +1.8% (0.3) | +9.4% (1.2) | -4.3% (-0.5) |
+| momentum long/short (γ = 2) vs cash | 5 | +24.5% (2.2) | +5.5% (0.5) | +39.9% (2.3) |
+| momentum long/short (γ = 2) vs cash | 21 | +20.5% (1.8) | -4.1% (-0.4) | +40.7% (2.7) |
+| reversal long/short vs cash | 5 | -5.5% (-1.0) | -5.4% (-0.5) | -5.6% (-1.1) |
+| minimum variance vs equal weight | 5 | -12.6% (-1.8) | +1.7% (0.2) | -24.3% (-2.5) |
+
+**What we conclude.**
+1. Momentum adds return to the same risk model and limits, but almost all of it came in 2023-26; in 2020-22 it was flat.
+   It does not beat simply holding everything equally.
+2. Two biases flatter these numbers.
+   The universe is today's catalog, so its names are partly there because they rose, a tailwind for long momentum.
+   Today's quoted spreads are applied to every year.
+3. Reversal, low volatility and the 52-week high add nothing after costs; reversal trades about 86 times its capital a year.
+4. Minimum variance did its job (vol 15% against 27%, max drawdown -24% against -44%) at a lower Sharpe in this universe, where risk paid in 2023-26.
+5. Defaults stay as they are: `implied_book` (your own bets, risk-managed) at H = 3 with γ = 5.
+   Momentum is available as a return model or as a Black-Litterman view, and its IC switches it off if the record fades.
+   No return model is promoted automatically; the weekly job's `evidence` tag shows which comparisons currently hold at p < 0.05.

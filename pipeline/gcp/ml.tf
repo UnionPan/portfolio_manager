@@ -5,6 +5,7 @@
 #                                            --> Cloud Run job "vol-evaluate"   Tue-Sat 09:30 ET
 #                                            --> Cloud Run job "risk-evaluate"  Tue-Sat 10:00 ET
 #                                            --> Cloud Run job "risk-backtest"  Sat 12:00 ET
+#                                            --> Cloud Run job "decision-backtest"  Sat 13:00 ET
 #   every job runs as ml-pipeline:
 #     read   BigQuery pm_lake (over gs://<project>-mirror)
 #     track  MLflow (Cloud Run "mlflow", Google ID token) + model files in gs://<project>-mlflow
@@ -73,6 +74,15 @@ locals {
       timeout  = "3600s"
       schedule = "0 12 * * 6"
       about    = "Weekly: walk-forward comparison of risk models (vol x correlation) at every horizon, in MLflow"
+    }
+    decision-backtest = {
+      module   = "vol_pipeline.decisions"
+      args     = []
+      cpu      = "2"
+      memory   = "4Gi"
+      timeout  = "3600s"
+      schedule = "0 13 * * 6"
+      about    = "Weekly: what each return model earns net of costs against simple baselines, in MLflow"
     }
   }
 }
@@ -317,7 +327,7 @@ resource "google_monitoring_alert_policy" "vol_job_failed" {
   display_name = "vol pipeline: a Cloud Run job execution failed"
   combiner     = "OR"
   documentation {
-    content   = "An ML job execution (vol-train, vol-forecast, vol-evaluate, risk-evaluate or risk-backtest) failed after its retry. Console: Cloud Run -> Jobs -> the job -> Executions -> Logs. MLflow keeps the run (status FAILED) with its parameters."
+    content   = "An ML job execution (vol-train, vol-forecast, vol-evaluate, risk-evaluate, risk-backtest or decision-backtest) failed after its retry. Console: Cloud Run -> Jobs -> the job -> Executions -> Logs. MLflow keeps the run (status FAILED) with its parameters."
     mime_type = "text/markdown"
   }
   conditions {

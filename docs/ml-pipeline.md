@@ -23,6 +23,7 @@ AWS lake (S3) --daily 12:30 UTC--> gs://portfolio-manager-lake-mirror --> BigQue
                         --> gs://portfolio-manager-lake-ml/risk_scores/dt=<session>/h<H>.parquet
                         --> BigQuery pm_ml.risk_scores; email if reported risk is miscalibrated
     Sat 12:00 ET  --> Cloud Run job risk-backtest ------ every risk model at every horizon, in MLflow
+    Sat 13:00 ET  --> Cloud Run job decision-backtest -- what each return model earns net of costs, in MLflow
 
   Dashboard "Volatility" tab (app/backend/vol.py) reads pm_lake + pm_ml through core/bq.py
 
@@ -32,6 +33,7 @@ AWS lake (S3) --daily 12:30 UTC--> gs://portfolio-manager-lake-mirror --> BigQue
     experiment vol-forecast-live   one run per scoring job (live QLIKE, champion vs EWMA)
     experiment risk-model          one run per risk-backtest (bias and realized risk per model and book)
     experiment risk-model-live     one run per risk-evaluate (calibration of the reported risk)
+    experiment decision-backtest   one run per decision-backtest, a child run per horizon and policy
     model registry vol-har-h<H>    every trained version per horizon; alias champion = the one in use
                                    (vol-har: the 3-session model from before 2026-10-07)
 ```
@@ -153,6 +155,11 @@ The next morning's forecast uses that version.
 Over the last 126 sessions, if the whole 90% interval of realized over reported variance for the discretionary-style books lies above 1.5 or below 0.67, it logs `risk_model_miscalibrated` and Cloud Monitoring emails yp1170@nyu.edu.
 `risk-backtest` (Saturday 12:00 ET) compares every risk model since 2020 and logs bias, realized risk and paired tests to MLflow experiment `risk-model`; the tag `challengers` names any model that builds significantly lower-risk minimum-variance books than the default.
 
+**Return models** (`pipeline/vol_pipeline/decisions.py`; findings in `portfolio-engine.md`, section 10).
+`decision-backtest` (Saturday 13:00 ET) replays every policy in `core.engine.decisions.default_grid` at H = 3, 5, 10 and 21 since 2020, net of spreads and borrow, with a child run per policy (summary metrics and `nav.csv`).
+The parent run's `comparisons.csv` tests each return model against the same limits without it (or cash, for market-neutral books), and its `evidence` tag lists the comparisons that hold at p < 0.05.
+Nothing changes on its own.
+
 ## Dashboard: the Volatility tab
 
 `portfolio-manager start`, then the **Volatility** tab.
@@ -180,6 +187,7 @@ PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.train --no-register      
 PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.forecast --out ./forecasts   # local files
 PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.risk score --out ./risk_scores
 PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.risk backtest --horizons 3   # logs to risk-model
+PYTHONPATH=.:pipeline .venv/bin/python -m vol_pipeline.decisions --horizons 5        # logs to decision-backtest
 ```
 
 From a notebook:

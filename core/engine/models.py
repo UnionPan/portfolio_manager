@@ -25,6 +25,7 @@ from core import black_litterman as bl
 from core import conventions as cv
 from core import covariance
 from core import volmodels as vm
+from core.engine import signals
 from core.engine.market import MarketView
 
 CORR_WINDOW = 252          # trailing sessions of daily returns for correlations
@@ -251,30 +252,41 @@ class ShrunkHistorical:
 
 @dataclass
 class SignalAlpha:
-    """Grinold: alpha = IC x vol over the window x z-score of the signal."""
+    """Grinold: alpha = IC x vol over the window x z-score of the signal (core/engine/signals.py).
+
+    With ic=None (the default) the IC is the signal's own track record up to the
+    decision date: rank ICs whose holding window had closed, shrunk by their
+    t-statistic, and zero until there is evidence (signals.usable_ic).
+    """
 
     name: str
-    signal: Callable[[pd.DataFrame], pd.Series]   # trailing returns (dates x symbols) -> score
-    ic: float
+    signal: str                                   # a key of signals.SIGNALS
+    ic: float | None = None
+    _scores: pd.DataFrame | None = field(default=None, repr=False)
+    _ics: dict[int, pd.Series] = field(default_factory=dict, repr=False)
+
+    def scores(self, view: MarketView) -> pd.DataFrame:
+        # every row uses data up to its own date, so one panel over all the data serves every t
+        if self._scores is None:
+            self._scores = signals.panel(self.signal, view.market.total_returns)
+        return self._scores
+
+    def ic_at(self, view: MarketView, horizon: int) -> float:
+        if self.ic is not None:
+            return self.ic
+        if horizon not in self._ics:
+            self._ics[horizon] = signals.ic_series(self.scores(view), view.market.total_returns, horizon)
+        return signals.usable_ic(self._ics[horizon], view.t, view.market.sessions, horizon)
 
     def expected(self, view, symbols, horizon, vol, cov, book=None, cash=0.0) -> pd.Series:
-        score = self.signal(view.total_returns[symbols])
-        z = zscore(score.reindex(symbols)).fillna(0.0)
-        return self.ic * vol.reindex(symbols).fillna(vol.median()) * z
+        today = self.scores(view)
+        score = today.loc[view.t].reindex(symbols) if view.t in today.index else pd.Series(np.nan, index=symbols)
+        z = zscore(score).fillna(0.0)
+        return self.ic_at(view, horizon) * vol.reindex(symbols).fillna(vol.median()) * z
 
     def describe(self, view: MarketView, horizon: int) -> str:
-        return f"{self.name} alpha, IC {self.ic}"
-
-
-def momentum_12_1(tr: pd.DataFrame) -> pd.Series:
-    """Log return from 252 to 21 sessions ago."""
-    lr = np.log1p(tr)
-    return lr.iloc[-252:-21].sum(min_count=150)
-
-
-def reversal_5(tr: pd.DataFrame) -> pd.Series:
-    """Minus the last 5 sessions' log return."""
-    return -np.log1p(tr).iloc[-5:].sum(min_count=3)
+        how = "fixed" if self.ic is not None else f"measured on windows closed by {view.t.date()}, shrunk"
+        return f"{signals.SIGNALS[self.signal][1]} alpha, IC {self.ic_at(view, horizon):.3f} ({how})"
 
 
 @dataclass
@@ -313,10 +325,10 @@ RETURN_MODELS: dict[str, tuple[Callable[..., Any], str]] = {
                      "implied by your current book: optimal as it is at gamma 5; lower gamma adds risk, higher trims it"),
     "zero": (ZeroReturns, "zero: pure risk management (tends toward cash)"),
     "shrunk_hist": (ShrunkHistorical, "trailing mean, shrunk toward the cross-section"),
-    "momentum": (lambda ic=0.03: SignalAlpha("momentum", momentum_12_1, ic),
-                 "12-1 month momentum alpha (Grinold, IC 0.03 measured at H=3)"),
-    "reversal": (lambda ic=0.018: SignalAlpha("reversal", reversal_5, ic),
-                 "5-day reversal alpha (Grinold, IC 0.018 measured at H=3)"),
+    "momentum": (lambda ic=None: SignalAlpha("momentum", "momentum", ic),
+                 "12-1 month momentum alpha (Grinold; IC from its own track record up to the decision date)"),
+    "reversal": (lambda ic=None: SignalAlpha("reversal", "reversal", ic),
+                 "5-day reversal alpha (Grinold; IC from its own track record up to the decision date)"),
     "black_litterman": (lambda views=(), prior="book", tau=0.05, delta=5.0:
                         BlackLittermanReturns(list(views), prior, tau, delta),
                         "Black-Litterman: your views on top of your current book"),

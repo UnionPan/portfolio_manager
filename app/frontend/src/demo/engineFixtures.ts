@@ -29,7 +29,7 @@ export const demoEngineOptions: EngineOptions = {
     returns: {
       implied_book: "implied by your current book: optimal as it is at gamma 5; lower gamma adds risk, higher trims it",
       zero: "zero: pure risk management (tends toward cash)",
-      momentum: "12-1 month momentum alpha (Grinold, IC 0.03 measured at H=3)",
+      momentum: "12-1 month momentum alpha (Grinold; IC from its own track record up to the decision date)",
     },
   },
   horizons: [1, 3, 5, 10, 21],

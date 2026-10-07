@@ -72,7 +72,7 @@ The plan for putting their outputs to work, in order:
 | 2 | **Evaluation:** a daily job grades each published forecast once its 3 sessions are over (champion vs EWMA), with charts and an email when the champion falls behind; training reports significance, calibration, sizing usefulness and failure slices; a stricter promotion gate (Diebold-Mariano test, sanity checks) | ✅ |
 | 3 | **Intraday:** realized vol so far today vs the forecast, from the 5-minute quotes the AWS collectors already store | planned |
 | 4 | **Portfolio engine:** forecast vols × shrunk correlations as the optimizer's risk model, at any holding horizon, with costs and limits; risk accuracy measured and live-scored ([portfolio-engine.md](portfolio-engine.md), section 9); the Optimizer tab and an agent tool with a reason for every trade (display only) | ✅ |
-| 5 | **Returns:** Black-Litterman with your views on top of the forecast risk model; later, return-signal models registered and evaluated like the vol model | planned |
+| 5 | **Returns:** Black-Litterman views on top of your book; a signal library whose ICs are measured point-in-time and switch a signal off when its record fades; weekly cost-aware decision backtests in MLflow ([portfolio-engine.md](portfolio-engine.md), section 10) | ✅ |
 | 6 | **Universe editing:** add tickers from the dashboard; collectors read the list from S3 and backfill new names | planned |
 
 ### Later / exploratory
