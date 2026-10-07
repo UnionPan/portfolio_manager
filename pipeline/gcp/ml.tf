@@ -23,7 +23,7 @@
 variable "vol_pipeline_image_tag" {
   description = "Tag of the vol-pipeline image: the short git commit it was built from."
   type        = string
-  default     = "fd53475"
+  default     = "52b59b2"
 }
 
 locals {
