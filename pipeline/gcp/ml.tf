@@ -2,10 +2,12 @@
 #
 #   Cloud Scheduler --(ml-scheduler identity)--> Cloud Run job "vol-train"     Sat 10:00 ET
 #                                            --> Cloud Run job "vol-forecast"  Tue-Sat 09:00 ET
+#                                            --> Cloud Run job "vol-evaluate"  Tue-Sat 09:30 ET
 #   both jobs run as ml-pipeline:
 #     read   BigQuery pm_lake (over gs://<project>-mirror)
 #     track  MLflow (Cloud Run "mlflow", Google ID token) + model files in gs://<project>-mlflow
 #     write  gs://<project>-ml/forecasts/dt=<session>/  ->  BigQuery pm_ml.forecasts
+#            gs://<project>-ml/scores/dt=<session>/     ->  BigQuery pm_ml.forecast_scores
 #
 # 09:00 ET is after the mirror sync (12:30 UTC = 08:30 EDT / 07:30 EST). Saturday's
 # training runs after Saturday's forecast, so a new champion first forecasts on Tuesday.
@@ -17,7 +19,7 @@
 variable "vol_pipeline_image_tag" {
   description = "Tag of the vol-pipeline image: the short git commit it was built from."
   type        = string
-  default     = "230698d"
+  default     = "958eb23"
 }
 
 locals {
@@ -39,6 +41,14 @@ locals {
       timeout  = "600s"
       schedule = "0 9 * * 2-6"
       about    = "Daily: next-3-session variance for every symbol from models:/vol-har@champion"
+    }
+    vol-evaluate = {
+      module   = "vol_pipeline.evaluate"
+      cpu      = "1"
+      memory   = "1Gi"
+      timeout  = "600s"
+      schedule = "30 9 * * 2-6"
+      about    = "Daily: score published forecasts whose 3 sessions have passed; alert if the champion falls behind EWMA"
     }
   }
 }
@@ -103,6 +113,27 @@ resource "google_bigquery_table" "backtest" {
   }
 }
 
+resource "google_bigquery_table" "forecast_scores" {
+  dataset_id          = google_bigquery_dataset.ml.dataset_id
+  table_id            = "forecast_scores"
+  description         = "Published forecasts graded once their 3 sessions passed: realized variance and QLIKE per symbol, session and variant"
+  deletion_protection = false
+  labels              = local.labels
+
+  external_data_configuration {
+    source_format = "PARQUET"
+    autodetect    = false
+    # generated from vol_pipeline/settings.py by pipeline/gcp/schemas.py
+    schema      = file("${path.module}/schemas/forecast_scores.json")
+    source_uris = ["gs://${google_storage_bucket.ml.name}/scores/*"]
+    hive_partitioning_options {
+      mode                     = "CUSTOM"
+      source_uri_prefix        = "gs://${google_storage_bucket.ml.name}/scores/{dt:STRING}"
+      require_partition_filter = false
+    }
+  }
+}
+
 # ---- Identity of the jobs: exactly what they touch --------------------- #
 
 resource "google_service_account" "ml_pipeline" {
@@ -119,6 +150,12 @@ resource "google_project_iam_member" "ml_pipeline" {
 
 resource "google_bigquery_dataset_iam_member" "ml_reads_lake" {
   dataset_id = google_bigquery_dataset.lake.dataset_id
+  role       = "roles/bigquery.dataViewer"
+  member     = "serviceAccount:${google_service_account.ml_pipeline.email}"
+}
+
+resource "google_bigquery_dataset_iam_member" "ml_reads_ml" {
+  dataset_id = google_bigquery_dataset.ml.dataset_id # vol-evaluate reads the published forecasts
   role       = "roles/bigquery.dataViewer"
   member     = "serviceAccount:${google_service_account.ml_pipeline.email}"
 }
@@ -182,6 +219,7 @@ resource "google_cloud_run_v2_job" "vol" {
   depends_on = [
     google_project_iam_member.ml_pipeline,
     google_bigquery_dataset_iam_member.ml_reads_lake,
+    google_bigquery_dataset_iam_member.ml_reads_ml,
     google_storage_bucket_iam_member.ml_reads_mirror,
     google_storage_bucket_iam_member.ml_writes,
     google_cloud_run_v2_service_iam_member.ml_calls_mlflow,
@@ -254,6 +292,33 @@ resource "google_monitoring_alert_policy" "vol_job_failed" {
     auto_close = "86400s"
   }
   notification_channels = [google_monitoring_notification_channel.email.id]
+}
+
+resource "google_monitoring_alert_policy" "vol_champion_degraded" {
+  project      = var.project_id
+  display_name = "vol pipeline: champion worse than EWMA on live forecasts"
+  combiner     = "OR"
+  documentation {
+    content   = "vol-evaluate found the champion significantly worse than the EWMA baseline over the last 20 scored sessions (Diebold-Mariano, p < 0.10). Nothing was rolled back. Check the Volatility tab and MLflow experiment vol-forecast-live; to roll back, move the alias: mlflow.MlflowClient().set_registered_model_alias(\"vol-har\", \"champion\", \"<version>\")."
+    mime_type = "text/markdown"
+  }
+  conditions {
+    display_name = "vol_champion_degraded logged"
+    condition_matched_log {
+      filter = "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"vol-evaluate\" AND jsonPayload.event=\"vol_champion_degraded\""
+    }
+  }
+  alert_strategy {
+    notification_rate_limit {
+      period = "86400s" # at most one email a day
+    }
+    auto_close = "604800s"
+  }
+  notification_channels = [google_monitoring_notification_channel.email.id]
+}
+
+output "scores_table" {
+  value = "${var.project_id}.${google_bigquery_dataset.ml.dataset_id}.${google_bigquery_table.forecast_scores.table_id}"
 }
 
 output "ml_bucket" {

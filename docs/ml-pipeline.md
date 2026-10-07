@@ -16,12 +16,16 @@ AWS lake (S3) --daily 12:30 UTC--> gs://portfolio-manager-lake-mirror --> BigQue
                         load vol-har@champion, forecast every symbol, plus the EWMA baseline
                         --> gs://portfolio-manager-lake-ml/forecasts/dt=<session>/forecasts.parquet
                         --> BigQuery pm_ml.forecasts  (one row per symbol, session and variant)
+    Tue-Sat 09:30 ET --> Cloud Run job vol-evaluate --- grades forecasts whose 3 sessions passed
+                        --> gs://portfolio-manager-lake-ml/scores/dt=<session>/scores.parquet
+                        --> BigQuery pm_ml.forecast_scores; email if the champion falls behind EWMA
 
   Dashboard "Volatility" tab (app/backend/vol.py) reads pm_lake + pm_ml through core/bq.py
 
   MLflow (Cloud Run "mlflow" + Neon Postgres + gs://portfolio-manager-lake-mlflow)
     experiment vol-forecast        one run per training job, a child run per model
     experiment vol-forecast-daily  one run per forecast job
+    experiment vol-forecast-live   one run per scoring job (live QLIKE, champion vs EWMA)
     model registry vol-har         every trained version; alias champion = the one in use
 ```
 
@@ -37,9 +41,8 @@ Infrastructure: `pipeline/gcp/ml.tf` (jobs, schedules, bucket, BigQuery tables, 
 - **Candidates:** EWMA (RiskMetrics, lambda 0.94) as the baseline; HAR (log variance on today, the past week and the past month) fit per stock, per stock shrunk toward its sector, or per sector.
 - **Evaluation:** purged walk-forward from 2020-01-02, refitting every 21 sessions on rows whose 3-day target ends before the test block starts.
   All candidates are scored with QLIKE on exactly the same rows.
-- **Promotion:** the best HAR is refit on all data and registered as a new version of `vol-har`.
-  The alias `champion` moves to it only if it beats EWMA.
-  Every version stays in the registry with its scores, so rolling back is moving the alias.
+- **Promotion:** see Evaluation below: the champion's configuration is kept unless a challenger is significantly better, and a new version becomes `champion` only if it beats EWMA significantly and passes sanity checks.
+  Every version stays in the registry with its scores and the decision's reasons, so rolling back is moving the alias.
 
 First run (data to 2026-10-02, 178 symbols): HAR shrunk QLIKE 0.351 vs EWMA 0.399, 12% better.
 The largest remaining misses are earnings reactions (CRDO, CMG, SWKS) and LCID's 2021 SPAC run.
@@ -89,6 +92,40 @@ bq query --project_id=portfolio-manager-lake --nouse_legacy_sql \
 
 A failed execution (after its one retry) emails yp1170@nyu.edu, the same single address as every other alert.
 
+## Evaluation
+
+**At training time** (`pipeline/vol_pipeline/assess.py`, math in `core/voleval.py`), on the purged walk-forward rows every model shares:
+
+| Question | Measure |
+|---|---|
+| How wrong? | QLIKE overall, per sector, per year |
+| Better than EWMA, or luck? | Diebold-Mariano test: losses averaged across symbols per session, Newey-West errors with at least 2 lags because consecutive 3-session targets overlap; one-sided p-value |
+| Calibrated? | Mincer-Zarnowitz regression of log realized on log forecast (slope 1 is ideal); mean realized/forecast ratio (1 = unbiased) and a calibration plot by forecast decile |
+| Useful for sizing? | If positions were sized to the forecast: typical miss between realized and forecast vol, and the share of windows where realized vol exceeded the forecast by 1.5x or more |
+| Where does it fail? | QLIKE in calm / normal / stressed markets (terciles of market-wide vol at forecast time), for young listings, and inside vs outside earnings windows (from the earnings calendar's start, January 2025) |
+
+The parent run carries `evaluation.html` (open it in the run's Artifacts), `evaluation.csv` and `plots/calibration.png`; each model's child run has the same numbers as metrics (`dm/`, `calibration/`, `sizing/`, `qlike_slice/`).
+
+**Promotion rule:**
+1. The best HAR replaces the champion's configuration only if it is significantly better (DM p < 0.05); otherwise the champion's configuration is refit, so near-ties don't flip the model back and forth.
+2. The refit becomes `@champion` only if it beats EWMA with DM p < 0.05.
+3. ...and passes sanity checks: finite coefficients, plausible persistence and smearing, forecast vols between 0.5% and 500%.
+
+The decision and its reasons are tags on the run (`decision`, `decision_reasons`) and on the model version.
+
+**Live** (`pipeline/vol_pipeline/evaluate.py`, job `vol-evaluate`, Tue-Sat 09:30 ET): every published forecast whose 3 sessions have closed is graded with the realized variance computed exactly as in training.
+Scores go to `pm_ml.forecast_scores` (one file per forecast session, written once; the newest 5 are rewritten in case a bar was corrected) and the Volatility tab charts them.
+Over the last 20 scored sessions, the champion is compared with EWMA on the same symbols and sessions; if it is worse and EWMA is better with DM p < 0.10 (after at least 10 sessions), the job logs a structured `vol_champion_degraded` warning and Cloud Monitoring emails yp1170@nyu.edu (at most once a day).
+Nothing is rolled back automatically. To roll back after looking at the evidence:
+
+```python
+import mlflow
+mlflow.set_tracking_uri("http://127.0.0.1:5055")
+mlflow.MlflowClient().set_registered_model_alias("vol-har", "champion", "<version>")
+```
+
+The next morning's forecast uses that version.
+
 ## Published tables
 
 - **`pm_ml.forecasts`:** one file per session (`dt=`), rewritten if the job runs again that day.
@@ -96,6 +133,7 @@ A failed execution (after its one retry) emails yp1170@nyu.edu, the same single 
   The EWMA is computed exactly as in the backtest, from 400 days of bars.
 - **`pm_ml.backtest`:** the latest training run's walk-forward forecasts for every candidate, with the realized `target_var`, one row per symbol, session and model.
   The same file is kept as that run's MLflow artifact `backtest/predictions.parquet`.
+- **`pm_ml.forecast_scores`:** each published forecast once its window has closed: `target_var` (realized), `qlike`, and whether an earnings reaction fell in the window.
 - **Schema changes:** `FORECASTS_SCHEMA` and `BACKTEST_SCHEMA` in `pipeline/vol_pipeline/settings.py` generate the BigQuery schemas (`python pipeline/gcp/schemas.py`, then `terraform apply`).
   BigQuery reads a column that an older file lacks as NULL, so adding a column never breaks a query, but older rows need a backfill if anything relies on the new column.
 
@@ -159,5 +197,5 @@ Cloud Run takes about 2.5 minutes to start a job's container here, whatever the 
 So a training run takes about 6.5 minutes (2.5 start, 2.5 walk-forward on 2 vCPUs, the rest loading and logging) and a forecast about 3.5 minutes for 15 seconds of work.
 The same training takes about 75 seconds on the laptop.
 
-All of it fits in free tiers at this size: under 30,000 vCPU-seconds of Cloud Run jobs a month (the free tier is 180,000), about 20 MB of BigQuery reads a day, and two of the three free Cloud Scheduler jobs.
+All of it fits in free tiers at this size: under 50,000 vCPU-seconds of Cloud Run jobs a month (the free tier is 180,000), about 30 MB of BigQuery reads a day, and the three free Cloud Scheduler jobs.
 The project's $5 budget alert covers it.
