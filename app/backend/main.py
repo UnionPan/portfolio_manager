@@ -2,7 +2,8 @@
 
 `create_app(...)` wires the data endpoints (holdings / risk / frontier) to the
 portfolio toolbox functions, the Volatility tab to the vol pipeline's outputs
-(app/backend/vol.py), serves the generated memos and proposals as files,
+(app/backend/vol.py), the Optimizer tab to the portfolio engine
+(app/backend/engine.py), serves the generated memos and proposals as files,
 and exposes the research / portfolio agents behind POST endpoints. The LLM call
 is injected (`completion_fn`) so the agent endpoints are testable offline; if no
 completion function is configured and litellm/keys are unavailable, those
@@ -24,6 +25,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from agents.tools.portfolio_tools import _make_tools
+from app.backend import engine as engine_tab
 from app.backend import vol
 from core.optimizer import PortfolioOptimizer
 
@@ -69,6 +71,7 @@ def create_app(
     model: str | None = None,
     cors_origins: list[str] | None = None,
     vol_data: vol.VolData | None = None,
+    engine_data: engine_tab.EngineData | None = None,
 ) -> FastAPI:
     positions_path = Path(positions_path)
     memo_dir = Path(memo_dir)
@@ -117,6 +120,10 @@ def create_app(
     # ---- Volatility (forecast vs realized, from BigQuery) ----------- #
 
     vol.register(app, vol_data or vol.VolData(), lambda: tools["load_portfolio"]()["weights"])
+
+    # ---- Optimizer (the portfolio engine on the current book) ------- #
+
+    engine_tab.register(app, engine_data or engine_tab.EngineData(), lambda: tools["load_portfolio"]()["weights"])
 
     # ---- Memos / proposals ------------------------------------------ #
 

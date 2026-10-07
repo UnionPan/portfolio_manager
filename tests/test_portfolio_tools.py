@@ -73,7 +73,7 @@ def test_toolbox_names(toolbox) -> None:
     assert set(toolbox.names) == {
         "load_portfolio", "risk_summary", "compute_efficient_frontier",
         "optimize_portfolio", "propose_rebalance", "stress_test",
-        "factor_decomposition", "apply_views", "write_proposal_to_file",
+        "factor_decomposition", "apply_views", "engine_proposal", "write_proposal_to_file",
     }
 
 
@@ -89,6 +89,8 @@ def test_risk_summary(toolbox) -> None:
     for key in ("annualized_vol_pct", "sharpe", "max_drawdown_pct", "beta_to_spy"):
         assert key in out
     assert out["n_obs"] > 100
+    # 95% VaR is the 5% tail of daily returns (a loss), and the expected shortfall is worse
+    assert out["cvar_95_pct"] < out["var_95_pct"] < 0
 
 
 def test_optimize_weights_sum_to_one(toolbox) -> None:
@@ -208,3 +210,63 @@ def test_risk_summary_survives_short_history_holdings(short_history_toolbox) -> 
     out = _call(short_history_toolbox, "risk_summary", {"lookback_days": 365})
     assert "error" not in out
     assert out["n_obs"] > 100
+
+
+def test_long_short_book_is_measured_at_its_real_size(tmp_path: Path, synthetic_market: None,
+                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long/short book with a small net must not be scaled up by 1 / net."""
+    port = Portfolio(positions=[Position("AAPL", 100, 150.0), Position("MSFT", -90, 300.0)],
+                     cash=10_000.0, as_of=dt.date(2026, 5, 1))
+    monkeypatch.setattr(Portfolio, "from_csv", classmethod(lambda cls, p: port))
+    tb = pt.build_portfolio_toolbox("ignored.csv", tmp_path)
+    w = pd.Series(_call(tb, "load_portfolio")["weights"]).drop("CASH")
+    out = _call(tb, "risk_summary", {"lookback_days": 365})
+    # the synthetic names have ~19% vol each: the book cannot be far above that per unit of gross
+    assert 0 < out["annualized_vol_pct"] < 25 * w.abs().sum()
+    assert out["max_drawdown_pct"] > -60
+    assert np.sign(pt._equity_weights(w)).tolist() == np.sign(w).tolist()
+
+
+def _engine_market():
+    """Two years of bars for the book's names plus two more, on one market factor."""
+    from core.costs import CostModel
+    from core.engine import Engine, MarketData
+
+    rng = np.random.default_rng(3)
+    n = 420
+    dates = pd.bdate_range("2024-12-02", periods=n)
+    mkt = rng.normal(0, 0.009, n)
+    sectors = {"AAPL": "Mega-cap Tech", "MSFT": "Mega-cap Tech", "GOOG": "Mega-cap Tech",
+               "NVDA": "Semiconductors", "AMD": "Semiconductors"}
+    frames = []
+    for i, sym in enumerate(sectors):
+        sd = 0.01 + 0.003 * i
+        close = 100 * np.exp(np.cumsum(mkt + rng.normal(0, sd, n)))
+        open_ = np.r_[100.0, close[:-1]] * np.exp(rng.normal(0, 0.3 * sd, n))
+        frames.append(pd.DataFrame({"symbol": sym, "date": dates, "open": open_,
+                                    "high": np.maximum(open_, close) * (1 + abs(rng.normal(0, sd / 2, n))),
+                                    "low": np.minimum(open_, close) * (1 - abs(rng.normal(0, sd / 2, n))),
+                                    "close": close, "volume": 1_000_000}))
+    universe = pd.DataFrame({"symbol": list(sectors), "name": list(sectors), "sector": list(sectors.values()),
+                             "asset_class": "stock"})
+    return Engine(MarketData(pd.concat(frames, ignore_index=True), universe, None, CostModel()))
+
+
+def test_engine_proposal_is_explained_and_analysis_only(tmp_path: Path, synthetic_market: None) -> None:
+    calls = []
+    tb = pt.build_portfolio_toolbox("ignored.csv", tmp_path,
+                                    engine_factory=lambda: calls.append(1) or _engine_market())
+    out = _call(tb, "engine_proposal", {"max_weight": 0.3})
+    assert "No order is placed" in out["note"]
+    assert out["horizon_sessions"] == 3 and out["expected_return_source"].startswith("implied by the current book")
+    assert out["vol_ann_pct"] == pytest.approx(max(out["vol_ann_model_pct"], out["vol_ann_flat_check_pct"]), abs=0.01)
+    trades = {t["ticker"]: t for t in out["trades"]}
+    assert trades and all(t["reason"] for t in trades.values())
+    assert max(abs(t["target_pct"]) for t in trades.values()) <= 30 + 1e-6
+    # a view moves the book toward it; mistakes come back as an error, not an exception
+    bull = _call(tb, "engine_proposal", {"max_weight": 0.6, "gross": 2.0,
+                                         "views": [{"assets": ["NVDA"], "weights": [1], "view_return": 0.03}]})
+    nvda = next(t for t in bull["trades"] if t["ticker"] == "NVDA")
+    assert nvda["trade_pct"] > 0 and "Black-Litterman" in bull["provenance"]["returns"]
+    assert "error" in _call(tb, "engine_proposal", {"long_only": True, "max_weight": 0.1})
+    assert len(calls) == 1                                   # market data loaded once

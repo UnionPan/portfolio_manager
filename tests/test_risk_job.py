@@ -73,7 +73,7 @@ def test_scores_each_session_once_and_stays_quiet_when_calibrated(
     assert table.schema.remove_metadata() == settings.RISK_SCORES_SCHEMA
     assert (scores["reported"] >= scores["predicted"]).all() and set(scores["horizon"]) == {1, 5}
     c = checks[5][risk.WATCH]
-    assert c.sessions == 124 and c.verdict == "ok" and 0.7 < c.bias < 1.4
+    assert c.sessions == 124 and risk.verdict(c) == "ok" and 0.7 < c.bias < 1.4
     assert risk.MISCALIBRATED_EVENT not in capsys.readouterr().out
 
     first = {f: f.stat().st_mtime_ns for f in files}
@@ -92,7 +92,7 @@ def test_alerts_when_reported_risk_is_understated(tracking: mlflow.MlflowClient,
     _, checks = risk.run_score(eng, out=str(tmp_path / "s"), horizons=[3], start=_start(eng, 140),
                                candidate=TRAILING)
     c = checks[3][risk.WATCH]
-    assert c.verdict == "understated" and c.lo > risk.HIGH
+    assert risk.verdict(c) == "understated" and c.lo > risk.HIGH
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
     alert = next(x for x in lines if x.get("event") == risk.MISCALIBRATED_EVENT)
     assert alert["severity"] == "WARNING" and alert["horizon"] == 3 and alert["verdict"] == "understated"
@@ -104,7 +104,7 @@ def test_too_early_to_judge(tracking: mlflow.MlflowClient, tmp_path: Path) -> No
     eng = _engine(shock_from=450)
     _, checks = risk.run_score(eng, out=str(tmp_path / "s"), horizons=[3], start=_start(eng, 30),
                                candidate=TRAILING)
-    assert checks[3][risk.WATCH].verdict == "too early"
+    assert risk.verdict(checks[3][risk.WATCH]) == "too early"
 
 
 def test_backtest_logs_every_horizon(tracking: mlflow.MlflowClient) -> None:

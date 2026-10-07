@@ -1,10 +1,9 @@
 import {
   CartesianGrid,
-  ComposedChart,
   Legend,
-  Line,
   ResponsiveContainer,
   Scatter,
+  ScatterChart,
   Tooltip,
   XAxis,
   YAxis,
@@ -45,7 +44,9 @@ export default function Frontier() {
           <span>UNIT: % ANNUALIZED</span>
         </div>
         <ResponsiveContainer width="100%" height={360}>
-          <ComposedChart margin={{ top: 8, right: 18, bottom: 28, left: 6 }}>
+          {/* A scatter chart, so every series is placed by its own (vol, ret): in a ComposedChart the
+              scatter points did not share the line's numeric x scale. The frontier is a scatter drawn as a line. */}
+          <ScatterChart margin={{ top: 4, right: 18, bottom: 22, left: 6 }}>
             <CartesianGrid stroke={COL_GRID} strokeDasharray="2 4" />
             <XAxis
               type="number" dataKey="vol" name="Volatility" unit="%"
@@ -62,16 +63,17 @@ export default function Frontier() {
               cursor={{ stroke: COL_AXIS, strokeDasharray: "2 3" }}
               formatter={(v: number) => `${v}%`}
             />
-            <Legend wrapperStyle={{ color: COL_AXIS, fontSize: 11, fontFamily: "ui-monospace, Menlo, monospace", paddingTop: 8 }} />
-            <Line
-              data={curve} dataKey="ret" name="Frontier" stroke={COL_FRONTIER}
-              dot={false} strokeWidth={1.6} isAnimationActive={false}
+            <Legend verticalAlign="top" height={26}
+                    wrapperStyle={{ color: COL_AXIS, fontSize: 11, fontFamily: "ui-monospace, Menlo, monospace" }} />
+            <Scatter
+              data={curve} name="Frontier" fill={COL_FRONTIER} line={{ stroke: COL_FRONTIER, strokeWidth: 1.6 }}
+              shape={() => <g />} legendType="line" isAnimationActive={false}
             />
-            <Scatter data={markerPoints} dataKey="ret" name="Max-Sharpe / Min-Var" fill={COL_MARKER} />
+            <Scatter data={markerPoints} name="Max-Sharpe / Min-Var" fill={COL_MARKER} isAnimationActive={false} />
             {current.length > 0 && (
-              <Scatter data={current} dataKey="ret" name="Current" fill={COL_CURRENT} />
+              <Scatter data={current} name="Current" fill={COL_CURRENT} isAnimationActive={false} />
             )}
-          </ComposedChart>
+          </ScatterChart>
         </ResponsiveContainer>
       </div>
       <p className="chart-note">

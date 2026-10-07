@@ -83,6 +83,36 @@ def bias_interval(rows: pd.DataFrame, predicted: str = "reported", *, block: int
     return float(lo), float(hi)
 
 
+LIVE_WINDOW = 126       # sessions (about half a year) in the live calibration check
+
+
+@dataclass(frozen=True)
+class Calibration:
+    horizon: int
+    portfolio: str
+    sessions: int
+    bias: float             # mean realized R² / mean reported variance
+    lo: float               # 90% interval
+    hi: float
+    bias_model: float       # against the model's own variance (no flat-correlation check)
+
+
+def calibration(scores: pd.DataFrame, horizon: int, portfolio: str = "book",
+                window: int = LIVE_WINDOW) -> Calibration | None:
+    """Reported risk against realized over the last `window` scored sessions of live
+    scores (pm_ml.risk_scores: as_of, horizon, portfolio, predicted, reported, realized)."""
+    s = scores[(scores["horizon"] == horizon) & (scores["portfolio"] == portfolio)]
+    if s.empty:
+        return None
+    sessions = np.sort(s["as_of"].unique())[-window:]
+    recent = s[s["as_of"].isin(sessions)].rename(columns={"as_of": "t"})
+    r2 = recent["realized"] ** 2
+    # windows overlap by H - 1 sessions, so resample blocks of at least 2H sessions
+    lo, hi = bias_interval(recent, "reported", block=max(10, 2 * horizon))
+    return Calibration(horizon, portfolio, len(sessions), float(r2.mean() / recent["reported"].mean()),
+                       lo, hi, float(r2.mean() / recent["predicted"].mean()))
+
+
 @dataclass
 class RiskBacktest:
     horizon: int

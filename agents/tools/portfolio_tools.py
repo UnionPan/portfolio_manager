@@ -7,13 +7,16 @@ research tools, each returns a compact dict of citeable numbers, not raw frames.
 
 `build_portfolio_toolbox(positions_path, proposal_dir)` wires these into a
 `Toolbox`. The write tool closes over `proposal_dir` so the agent can only write
-where the caller allows.
+where the caller allows. `engine_proposal` runs the portfolio engine
+(core/engine: forecast vols x shrunk correlations, trading costs, limits) and
+explains every trade; it loads market data from BigQuery on first use.
 """
 
 from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -77,10 +80,18 @@ def _snapshot(positions_path: Path) -> dict[str, Any]:
 
 
 def _equity_weights(weights_all: pd.Series) -> pd.Series:
-    """Drop CASH and renormalize the equity sleeve to sum to 1."""
+    """Drop CASH and scale the positions to a fully invested sleeve (gross 100%), the
+    frame of the long-only optimizers. Dividing by gross, not net: a long/short book
+    with 16% net divided by its net would read 6x levered (and flip sign if net < 0).
+    Unchanged for a long-only book."""
     eq = weights_all.drop("CASH", errors="ignore")
-    total = eq.sum()
-    return eq / total if total != 0 else eq
+    gross = eq.abs().sum()
+    return eq / gross if gross > 0 else eq
+
+
+def _account_weights(weights_all: pd.Series) -> pd.Series:
+    """Positions as fractions of the account (cash earns ~0): what the book itself does."""
+    return weights_all.drop("CASH", errors="ignore")
 
 
 # A holding must cover at least this fraction of the lookback window to enter
@@ -128,7 +139,15 @@ def _optimize_weights(
 # ---------------------------------------------------------------------- #
 
 
-def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
+def _bigquery_engine() -> Any:
+    from core.engine import Engine
+
+    return Engine.from_bigquery()
+
+
+def _make_tools(positions_path: Path, proposal_dir: Path,
+                engine_factory: Callable[[], Any] = _bigquery_engine) -> dict[str, Any]:
+    engine_cache: dict[str, Any] = {}
 
     def load_portfolio() -> dict[str, Any]:
         """Current holdings, weights (incl. CASH), and market value."""
@@ -149,7 +168,7 @@ def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
     def risk_summary(lookback_days: int = 365) -> dict[str, Any]:
         """Annualized return / vol / Sharpe / drawdown / VaR of the book."""
         snap = _snapshot(positions_path)
-        eq_w = _equity_weights(snap["weights_all"])
+        eq_w = _account_weights(snap["weights_all"])
         rets = _equity_returns(list(eq_w.index), lookback_days)
         if rets.empty:
             return {"error": "no return data for current holdings"}
@@ -164,8 +183,8 @@ def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
             "sharpe": _round(risk.sharpe_ratio(port_ret)),
             "sortino": _round(risk.sortino_ratio(port_ret)),
             "max_drawdown_pct": _round(risk.max_drawdown(port_ret) * 100, 2),
-            "var_95_pct": _round(risk.value_at_risk(port_ret, 0.95) * 100, 2),
-            "cvar_95_pct": _round(risk.conditional_value_at_risk(port_ret, 0.95) * 100, 2),
+            "var_95_pct": _round(risk.value_at_risk(port_ret, 0.05) * 100, 2),
+            "cvar_95_pct": _round(risk.conditional_value_at_risk(port_ret, 0.05) * 100, 2),
             "beta_to_spy": _round(risk.beta(port_ret, bench)),
         }
 
@@ -264,7 +283,7 @@ def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
     def stress_test(market_shock_pct: float = -10.0, lookback_days: int = 365) -> dict[str, Any]:
         """Estimate portfolio P&L under a market move, via beta to SPY."""
         snap = _snapshot(positions_path)
-        eq_w = _equity_weights(snap["weights_all"])
+        eq_w = _account_weights(snap["weights_all"])
         rets = _equity_returns(list(eq_w.index), lookback_days)
         if rets.empty:
             return {"error": "no return data for current holdings"}
@@ -285,7 +304,7 @@ def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
     def factor_decomposition(lookback_days: int = 504, n_factors: int = 3) -> dict[str, Any]:
         """Fama-French factor exposures (betas), alpha, and R² of the book."""
         snap = _snapshot(positions_path)
-        eq_w = _equity_weights(snap["weights_all"])
+        eq_w = _account_weights(snap["weights_all"])
         rets = _equity_returns(list(eq_w.index), lookback_days)
         if rets.empty:
             return {"error": "no return data for current holdings"}
@@ -336,6 +355,62 @@ def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
             "tilt_vs_current": _round_weights(tilt),
         }
 
+    def engine_proposal(
+        horizon: int = 3, universe: str = "held", sectors: list[str] | None = None,
+        top_n: int | None = None, vol_model: str = "har_shrunk", corr_model: str = "qis",
+        return_model: str = "implied_book", views: list[dict[str, Any]] | None = None,
+        gamma: float = 5.0, long_only: bool = False, gross: float = 1.5, net_min: float = 0.0,
+        net_max: float = 1.0, max_weight: float = 0.15,
+    ) -> dict[str, Any]:
+        """Explained proposal from the portfolio engine. Analysis only: never an order."""
+        from core.engine import LongOnly, LongShort, PortfolioSpec, Universe
+        from core.engine.optimize import InfeasibleSpecError
+
+        if "engine" not in engine_cache:
+            engine_cache["engine"] = engine_factory()
+        eng = engine_cache["engine"]
+        params: dict[str, Any] = {}
+        if views:
+            return_model = "black_litterman"
+            params = {"prior": "book", "views": [bl.View(
+                assets=tuple(v["assets"]), weights=tuple(float(x) for x in v["weights"]),
+                view_return=float(v["view_return"]), confidence=v.get("confidence")) for v in views]}
+        try:
+            spec = PortfolioSpec(
+                universe=Universe(sectors=tuple(sectors or ()) if universe == "sectors" else (),
+                                  held_only=universe == "held", top_n=top_n if universe != "held" else None),
+                horizon=horizon, vol_model=vol_model, corr_model=corr_model, return_model=return_model,
+                return_params=params, gamma=gamma,
+                constraints=(LongOnly(max_weight=max_weight) if long_only else
+                             LongShort(gross=gross, net=(net_min, net_max), max_weight=max_weight)))
+            snap = _snapshot(positions_path)
+            d = eng.decide(spec, w_prev=snap["weights_all"])
+        except (InfeasibleSpecError, ValueError) as exc:
+            return {"error": str(exc)}
+        s = d.summary()
+        t = d.table()
+        moves = t[(t["trade"].abs() >= 5e-4) | t["frozen"] | t["reason"].str.startswith("held at")]
+        held = snap["weights_all"].drop("CASH", errors="ignore")
+        return {
+            "as_of": s["as_of"], "horizon_sessions": s["horizon"],
+            "expected_return_ann_pct": _round(s["expected_return_ann"] * 100, 2),
+            "expected_return_source": {"implied_book": "implied by the current book, not a forecast",
+                                       "zero": "cash rate only"}.get(spec.return_model, s["provenance"]["returns"]),
+            "vol_ann_pct": _round(s["vol_ann"] * 100, 2),
+            "vol_ann_model_pct": _round(s["vol_ann_model"] * 100, 2),
+            "vol_ann_flat_check_pct": _round(s["vol_ann_flat"] * 100, 2),
+            "gross_pct": {"now": _round(held.abs().sum() * 100, 1), "proposed": _round(s["gross"] * 100, 1)},
+            "net_pct": {"now": _round(held.sum() * 100, 1), "proposed": _round(s["net"] * 100, 1)},
+            "turnover_pct": _round(s["turnover"] * 100, 2), "cost_bp": _round(s["cost"] * 1e4, 2),
+            "binding_limits": s["binding"],
+            "trades": [{"ticker": sym, "now_pct": _round(r["prev"] * 100, 2), "target_pct": _round(r["target"] * 100, 2),
+                        "trade_pct": _round(r["trade"] * 100, 2), "reason": r["reason"]}
+                       for sym, r in moves.iterrows()],
+            "risk_by_sector_pct": {k: _round(v * 100, 1) for k, v in d.risk_by_sector.sort_values(ascending=False).items()},
+            "provenance": s["provenance"], "left_out": s["dropped"],
+            "note": "Analysis only: a proposal for you to review and trade yourself. No order is placed.",
+        }
+
     def write_proposal_to_file(filename: str, content: str) -> dict[str, Any]:
         """Write the finished rebalance proposal (markdown) to the proposals folder."""
         proposal_dir.mkdir(parents=True, exist_ok=True)
@@ -353,6 +428,7 @@ def _make_tools(positions_path: Path, proposal_dir: Path) -> dict[str, Any]:
         "stress_test": stress_test,
         "factor_decomposition": factor_decomposition,
         "apply_views": apply_views,
+        "engine_proposal": engine_proposal,
         "write_proposal_to_file": write_proposal_to_file,
     }
 
@@ -431,6 +507,43 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
         },
         "required": ["views"],
     },
+    "engine_proposal": {
+        "type": "object",
+        "properties": {
+            "horizon": {"type": "integer", "enum": [1, 3, 5, 10, 21],
+                        "description": "Holding period in sessions after trading at the next close (default 3)."},
+            "universe": {"type": "string", "enum": ["held", "sectors", "all"],
+                         "description": "Names the optimizer may trade: held names (default), whole sectors, or the whole trading universe. Held names outside it are left as they are."},
+            "sectors": {"type": "array", "items": {"type": "string"}, "description": "For universe=sectors."},
+            "top_n": {"type": "integer", "description": "Keep the N most liquid names (sectors/all)."},
+            "vol_model": {"type": "string", "enum": ["har_shrunk", "har_sector", "har_stock", "ewma", "trailing"]},
+            "corr_model": {"type": "string", "enum": ["qis", "ledoit_wolf", "sector_factor", "sample"]},
+            "return_model": {"type": "string", "enum": ["implied_book", "zero", "shrunk_hist", "momentum", "reversal"],
+                             "description": "implied_book (default) keeps the book's own bets; zero is pure risk reduction."},
+            "views": {
+                "type": "array",
+                "description": "Black-Litterman views on top of the current book (overrides return_model).",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "assets": {"type": "array", "items": {"type": "string"}},
+                        "weights": {"type": "array", "items": {"type": "number"},
+                                    "description": "[1] absolute or [1,-1] relative."},
+                        "view_return": {"type": "number",
+                                        "description": "Expected return over the holding period (decimal, not annualized)."},
+                        "confidence": {"type": "number", "description": "Optional, in (0,1]."},
+                    },
+                    "required": ["assets", "weights", "view_return"],
+                },
+            },
+            "gamma": {"type": "number", "description": "Risk aversion (default 5; the book is optimal at 5 under implied_book)."},
+            "long_only": {"type": "boolean", "description": "Fully invested, no shorts (default false: long/short)."},
+            "gross": {"type": "number", "description": "Long/short: max gross exposure, e.g. 1.5."},
+            "net_min": {"type": "number"},
+            "net_max": {"type": "number"},
+            "max_weight": {"type": "number", "description": "Per-name cap, e.g. 0.15."},
+        },
+    },
     "write_proposal_to_file": {
         "type": "object",
         "properties": {
@@ -450,6 +563,11 @@ _DESCRIPTIONS = {
     "stress_test": "Estimate portfolio P&L under a market shock via beta to SPY.",
     "factor_decomposition": "Fama-French factor exposures, alpha, and R² of the portfolio.",
     "apply_views": "Black-Litterman: blend your views with the equilibrium prior and re-optimize.",
+    "engine_proposal": ("Preferred for rebalance proposals: the portfolio engine on the real long/short book "
+                        "(forecast vols x shrunk correlations, spreads and borrow, gross/net/per-name limits, "
+                        "any holding horizon). Returns target weights with a plain reason for every trade, "
+                        "the risk number with its flat-correlation check, and where every input came from. "
+                        "Analysis only, never an order."),
     "write_proposal_to_file": "Save the finished rebalance proposal as markdown. Call LAST, once.",
 }
 
@@ -457,9 +575,10 @@ _DESCRIPTIONS = {
 def build_portfolio_toolbox(
     positions_path: str | Path,
     proposal_dir: str | Path,
+    engine_factory: Callable[[], Any] = _bigquery_engine,
 ) -> Toolbox:
     """Assemble the portfolio toolbox bound to a positions file + output dir."""
-    fns = _make_tools(Path(positions_path), Path(proposal_dir))
+    fns = _make_tools(Path(positions_path), Path(proposal_dir), engine_factory)
     tools = [
         Tool(name=name, description=_DESCRIPTIONS[name], parameters=_SCHEMAS[name], fn=fn)
         for name, fn in fns.items()

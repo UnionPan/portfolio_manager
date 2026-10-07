@@ -3,15 +3,17 @@ import { useState } from "react";
 import { api, DEMO_MODE } from "./api";
 import AgentTab from "./components/AgentTab";
 import ConsoleDrawer from "./components/ConsoleDrawer";
+import OptimizerTab from "./components/OptimizerTab";
 import Overview from "./components/Overview";
 import Tape from "./components/Tape";
 import VolTab from "./components/VolTab";
 
-type Section = "overview" | "volatility" | "research" | "rebalance";
+type Section = "overview" | "volatility" | "optimizer" | "research" | "rebalance";
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "volatility", label: "Volatility" },
+  { id: "optimizer", label: "Optimizer" },
   { id: "research", label: "Research" },
   { id: "rebalance", label: "Rebalance" },
 ];
@@ -90,6 +92,7 @@ export default function App() {
 
       {section === "overview" && <Overview />}
       {section === "volatility" && <VolTab />}
+      {section === "optimizer" && <OptimizerTab />}
       {section === "research" && (
         <AgentTab
           title="Research agent"

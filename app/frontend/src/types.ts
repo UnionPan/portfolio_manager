@@ -136,3 +136,83 @@ export interface VolTicker {
   qlike: Record<string, number>;
   points: VolPoint[];
 }
+
+// ---- Optimizer tab (/api/engine/*) ----------------------------------
+// Weights are fractions of the account (negative = short). Returns and vols
+// are fractions too; *_ann are annualized.
+
+export interface EngineSpec {
+  universe: { mode: "held" | "sectors" | "all"; sectors: string[]; top_n: number | null; include_held: boolean };
+  horizon: number;
+  vol_model: string;
+  corr_model: string;
+  return_model: string;
+  gamma: number;
+  constraints: { kind: "long_short" | "long_only"; gross: number; net_min: number; net_max: number; max_weight: number };
+  as_of: string | null;
+}
+
+export interface EngineOptions {
+  models: { vol: Record<string, string>; corr: Record<string, string>; returns: Record<string, string> };
+  horizons: number[];
+  sectors: string[];
+  default: EngineSpec;
+  data_date: string;
+  loaded_at: string;
+  note: string;
+}
+
+export interface EngineRow {
+  symbol: string;
+  sector: string | null;
+  prev: number;
+  target: number;
+  trade: number;
+  risk_share: number | null;   // share of the book's modeled variance
+  vol_ann: number | null;
+  mu: number | null;           // expected return over the window, in excess of cash
+  gain: number | null;         // mu - gamma (Σ w_prev): the gain from buying at the current weights
+  spread: number | null;
+  frozen: boolean;
+  reason: string;
+}
+
+export interface EngineCalibration {
+  sessions: number;
+  bias: number;   // realized / reported variance
+  lo: number | null;
+  hi: number | null;
+}
+
+export interface EngineDecision {
+  note: string;
+  spec: EngineSpec;
+  summary: {
+    as_of: string;
+    horizon: number;
+    status: string;
+    names: number;
+    gross: number;
+    net: number;
+    gross_before: number;
+    net_before: number;
+    expected_return: number;
+    expected_return_ann: number;
+    vol_ann: number;          // reported: the larger of the model and the flat-correlation check
+    vol_ann_model: number;
+    vol_ann_flat: number;
+    turnover: number;
+    cost: number;
+    binding: string[];
+  };
+  rows: EngineRow[];
+  risk_by_sector: { sector: string; share: number }[];
+  provenance: Record<string, string>;
+  dropped: Record<string, string[]>;
+  frozen: string[];
+  risk_check: {
+    live: Record<string, EngineCalibration>;
+    backtest: Record<string, number>;
+  };
+  loaded_at: string;
+}

@@ -28,7 +28,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -48,7 +47,7 @@ log = logging.getLogger("vol_pipeline.risk")
 
 LIVE = next(c for c in bt.CANDIDATES if c.name == "har_qis")   # PortfolioSpec's default vol and corr models
 BACKFILL_START = "2025-01-02"
-WINDOW = 126            # sessions in the calibration check (about half a year)
+WINDOW = bt.LIVE_WINDOW  # sessions in the calibration check (about half a year)
 MIN_SESSIONS = 40       # fewer than this: too early to judge
 HIGH, LOW = 1.5, 1 / 1.5
 WATCH = "book"          # the reference books that look like the real one
@@ -57,21 +56,11 @@ CHALLENGER_P = 0.05     # a candidate whose minimum-variance books are riskier t
 MISCALIBRATED_EVENT = "risk_model_miscalibrated"
 
 
-@dataclass(frozen=True)
-class Calibration:
-    horizon: int
-    portfolio: str
-    sessions: int
-    bias: float          # mean realized R² / mean reported variance
-    lo: float            # 90% interval
-    hi: float
-    bias_model: float    # against the model's own variance (no flat-correlation check)
-
-    @property
-    def verdict(self) -> str:
-        if self.sessions < MIN_SESSIONS or not np.isfinite(self.lo):
-            return "too early"
-        return "understated" if self.lo > HIGH else "overstated" if self.hi < LOW else "ok"
+def verdict(c: bt.Calibration) -> str:
+    """ok, understated, overstated or too early, for the monitoring thresholds above."""
+    if c.sessions < MIN_SESSIONS or not np.isfinite(c.lo):
+        return "too early"
+    return "understated" if c.lo > HIGH else "overstated" if c.hi < LOW else "ok"
 
 
 # ---------------------------------------------------------------------- #
@@ -143,35 +132,21 @@ def history(out: str, since: pd.Timestamp) -> pd.DataFrame:
     return df.assign(as_of=pd.to_datetime(df["as_of"]))
 
 
-def calibration(scores: pd.DataFrame, horizon: int, portfolio: str = WATCH) -> Calibration | None:
-    """Reported risk against realized over the last WINDOW scored sessions."""
-    s = scores[(scores["horizon"] == horizon) & (scores["portfolio"] == portfolio)]
-    if s.empty:
-        return None
-    sessions = np.sort(s["as_of"].unique())[-WINDOW:]
-    recent = s[s["as_of"].isin(sessions)].rename(columns={"as_of": "t"})
-    r2 = recent["realized"] ** 2
-    # windows overlap by H - 1 sessions, so resample blocks of at least 2H sessions
-    lo, hi = bt.bias_interval(recent, "reported", block=max(10, 2 * horizon))
-    return Calibration(horizon, portfolio, len(sessions), float(r2.mean() / recent["reported"].mean()),
-                       lo, hi, float(r2.mean() / recent["predicted"].mean()))
-
-
-def _alert(c: Calibration) -> None:
+def _alert(c: bt.Calibration) -> None:
     """One structured line: Cloud Logging reads `severity`, the alert policy matches `event`."""
     print(json.dumps({
         "severity": "WARNING", "event": MISCALIBRATED_EVENT,
-        "message": (f"the engine's reported risk is {c.verdict} at H={c.horizon}: over the last {c.sessions} "
+        "message": (f"the engine's reported risk is {verdict(c)} at H={c.horizon}: over the last {c.sessions} "
                     f"sessions, realized variance of {c.portfolio} books was {c.bias:.2f}x reported "
                     f"(90% interval {c.lo:.2f}..{c.hi:.2f})"),
         "horizon": c.horizon, "portfolio": c.portfolio, "sessions": c.sessions, "bias": c.bias,
-        "bias_lo": c.lo, "bias_hi": c.hi, "verdict": c.verdict,
+        "bias_lo": c.lo, "bias_hi": c.hi, "verdict": verdict(c),
     }), flush=True)
 
 
 def run_score(engine: Engine, *, out: str = settings.RISK_SCORES_URI, horizons: list[int] | None = None,
               start: str = BACKFILL_START, candidate: bt.RiskCandidate = LIVE,
-              ) -> tuple[pd.DataFrame, dict[int, dict[str, Calibration]]]:
+              ) -> tuple[pd.DataFrame, dict[int, dict[str, bt.Calibration]]]:
     import mlflow
 
     horizons = horizons or list(cv.HORIZONS)
@@ -180,8 +155,9 @@ def run_score(engine: Engine, *, out: str = settings.RISK_SCORES_URI, horizons: 
     files = write(scores, out)
     since = pd.Timestamp(engine.market.sessions[max(0, len(engine.market.sessions) - WINDOW - max(horizons) - 10)])
     hist = history(out, since)
-    checks = {h: {p: c for p in bt.PORTFOLIOS if (c := calibration(hist, h, p)) is not None} for h in horizons}
-    flagged = {h: c[WATCH] for h, c in checks.items() if WATCH in c and c[WATCH].verdict in ("understated", "overstated")}
+    checks = {h: {p: c for p in bt.PORTFOLIOS if (c := bt.calibration(hist, h, p, WINDOW)) is not None}
+              for h in horizons}
+    flagged = {h: c[WATCH] for h, c in checks.items() if WATCH in c and verdict(c[WATCH]) in ("understated", "overstated")}
 
     mlflow.set_experiment(settings.RISK_LIVE_EXPERIMENT)
     latest = max((d for ds in todo.values() for d in ds), default=None)
@@ -197,14 +173,14 @@ def run_score(engine: Engine, *, out: str = settings.RISK_SCORES_URI, horizons: 
                                     f"h{h}/{p}/bias_model": c.bias_model})
                 if np.isfinite(c.lo):
                     mlflow.log_metrics({f"h{h}/{p}/bias_lo": c.lo, f"h{h}/{p}/bias_hi": c.hi})
-                table.append(c.__dict__ | {"verdict": c.verdict})
+                table.append(c.__dict__ | {"verdict": verdict(c)})
         if table:
             mlflow.log_text(pd.DataFrame(table).to_csv(index=False, float_format="%.4g"), "calibration.csv")
-        mlflow.set_tag("miscalibrated", ",".join(f"h{h}:{c.verdict}" for h, c in flagged.items()) or "none")
+        mlflow.set_tag("miscalibrated", ",".join(f"h{h}:{verdict(c)}" for h, c in flagged.items()) or "none")
     for h, by_type in checks.items():
         if (c := by_type.get(WATCH)) is not None:
             log.info("h%d: %d sessions, %s books realized/reported variance %.2f (90%% %.2f..%.2f, model alone %.2f): %s",
-                     h, c.sessions, WATCH, c.bias, c.lo, c.hi, c.bias_model, c.verdict)
+                     h, c.sessions, WATCH, c.bias, c.lo, c.hi, c.bias_model, verdict(c))
     for c in flagged.values():
         _alert(c)
     return scores, checks

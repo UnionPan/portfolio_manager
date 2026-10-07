@@ -1,0 +1,95 @@
+// Synthetic Optimizer-tab data for the static demo build (VITE_DEMO=1).
+// None of these numbers come from real markets or a real book.
+import type { EngineDecision, EngineOptions, EngineRow, EngineSpec } from "../types";
+
+const DEFAULT_SPEC: EngineSpec = {
+  universe: { mode: "held", sectors: [], top_n: null, include_held: true },
+  horizon: 3,
+  vol_model: "har_shrunk",
+  corr_model: "qis",
+  return_model: "implied_book",
+  gamma: 5,
+  constraints: { kind: "long_short", gross: 1.5, net_min: 0, net_max: 1, max_weight: 0.15 },
+  as_of: null,
+};
+
+export const demoEngineOptions: EngineOptions = {
+  models: {
+    vol: {
+      har_shrunk: "HAR per stock, shrunk toward its sector (refit monthly)",
+      har_sector: "HAR, one regression per sector (refit monthly)",
+      ewma: "RiskMetrics EWMA, the baseline",
+      trailing: "trailing 1-year sample variance (the pre-engine method)",
+    },
+    corr: {
+      qis: "nonlinear shrinkage (QIS), 1 year",
+      ledoit_wolf: "Ledoit-Wolf linear shrinkage, 1 year",
+      sector_factor: "market + sector factor model, 1 year",
+    },
+    returns: {
+      implied_book: "implied by your current book: optimal as it is at gamma 5; lower gamma adds risk, higher trims it",
+      zero: "zero: pure risk management (tends toward cash)",
+      momentum: "12-1 month momentum alpha (Grinold, IC 0.03 measured at H=3)",
+    },
+  },
+  horizons: [1, 3, 5, 10, 21],
+  sectors: ["Energy", "Financials & Fintech", "Mega-cap Tech", "Semiconductors"],
+  default: DEFAULT_SPEC,
+  data_date: "2026-10-06",
+  loaded_at: "2026-10-07T13:05:00+00:00",
+  note: "Proposal only: nothing is sent to a broker. Review it, then trade it yourself if you agree.",
+};
+
+const BOOK: [string, string, number, number, number][] = [
+  // symbol, sector, current weight, proposed weight, vol (annualized)
+  ["AAPL", "Mega-cap Tech", 0.182, 0.15, 0.26],
+  ["MSFT", "Mega-cap Tech", 0.164, 0.15, 0.24],
+  ["NVDA", "Semiconductors", 0.148, 0.141, 0.48],
+  ["JPM", "Financials & Fintech", 0.121, 0.124, 0.22],
+  ["AMZN", "Mega-cap Tech", 0.117, 0.118, 0.31],
+  ["GOOGL", "Mega-cap Tech", 0.109, 0.112, 0.29],
+  ["XOM", "Energy", 0.109, 0.115, 0.25],
+];
+
+export function demoEngineDecision(spec: EngineSpec): EngineDecision {
+  const cap = spec.constraints.max_weight;
+  const rows: EngineRow[] = BOOK.map(([symbol, sector, prev, proposed, vol]) => {
+    const target = Math.min(proposed, cap);
+    const trade = target - prev;
+    const reason = prev > cap ? `trim to the ${Math.round(cap * 100)}% limit`
+      : Math.abs(trade) < 5e-4 ? "hold: already where the model wants it"
+      : `${trade > 0 ? "add" : "trim"}: rebalances risk after the other trades`;
+    return { symbol, sector, prev, target, trade, risk_share: target * vol / 0.29 * 0.9, vol_ann: vol,
+             mu: null, gain: 0, spread: 0.0004, frozen: false, reason };
+  });
+  const gross = rows.reduce((a, r) => a + Math.abs(r.target), 0);
+  return {
+    note: demoEngineOptions.note,
+    spec,
+    summary: {
+      as_of: "2026-10-06", horizon: spec.horizon, status: "optimal", names: rows.length,
+      gross, net: gross, gross_before: 0.95, net_before: 0.95,
+      expected_return: 0.0021, expected_return_ann: 0.178,
+      vol_ann: 0.184, vol_ann_model: 0.171, vol_ann_flat: 0.184,
+      turnover: rows.reduce((a, r) => a + Math.abs(r.trade), 0), cost: 0.00003,
+      binding: [`|weight| <= ${Math.round(cap * 100)}%`],
+    },
+    rows,
+    risk_by_sector: [
+      { sector: "Mega-cap Tech", share: 0.52 },
+      { sector: "Semiconductors", share: 0.29 },
+      { sector: "Financials & Fintech", share: 0.1 },
+      { sector: "Energy", share: 0.09 },
+    ],
+    provenance: {
+      vol: "har_shrunk fit on data to 2026-09-04 (target window t+2..t+4)",
+      corr: "qis on 252 sessions to 2026-10-06",
+      returns: "implied by your current book (delta 5.0)",
+      data: "through 2026-10-06 (synthetic demo)",
+    },
+    dropped: {},
+    frozen: [],
+    risk_check: { live: {}, backtest: { book: 0.82, gmv_long_only: 1.08, gmv_long_short: 1.54 } },
+    loaded_at: demoEngineOptions.loaded_at,
+  };
+}

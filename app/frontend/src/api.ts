@@ -3,6 +3,9 @@
 
 import type {
   AgentResult,
+  EngineDecision,
+  EngineOptions,
+  EngineSpec,
   FileContent,
   FileMeta,
   Frontier,
@@ -22,6 +25,7 @@ import {
   demoResearchResult,
   demoRisk,
 } from "./demo/fixtures";
+import { demoEngineDecision, demoEngineOptions } from "./demo/engineFixtures";
 import { demoVolOverview, demoVolTicker } from "./demo/volFixtures";
 
 export const DEMO_MODE = import.meta.env.VITE_DEMO === "1";
@@ -78,4 +82,10 @@ export const api = {
       ? demo(demoVolTicker(symbol, horizon))
       : getJSON<VolTicker>(`/api/vol/ticker/${encodeURIComponent(symbol)}?horizon=${horizon}`),
   volRefresh: () => (DEMO_MODE ? demo({ ok: true }) : postJSON<{ ok: boolean }>("/api/vol/refresh", {})),
+  engineOptions: () =>
+    DEMO_MODE ? demo(demoEngineOptions) : getJSON<EngineOptions>("/api/engine/options"),
+  engineDecide: (spec: EngineSpec) =>
+    DEMO_MODE ? demo(demoEngineDecision(spec)) : postJSON<EngineDecision>("/api/engine/decide", spec),
+  engineRefresh: () =>
+    DEMO_MODE ? demo({ ok: true }) : postJSON<{ ok: boolean }>("/api/engine/refresh", {}),
 };

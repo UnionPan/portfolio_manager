@@ -20,6 +20,7 @@ import pandas as pd
 
 from core import conventions as cv
 from core.costs import CostModel
+from core.engine import explain
 from core.engine import models as reg
 from core.engine.market import MarketData, MarketView
 from core.engine.optimize import flat_covariance, risk_contributions, solve
@@ -49,7 +50,7 @@ class Decision:
     weights: pd.Series                # target (optimized + frozen)
     prev: pd.Series
     frozen: pd.Series                 # held names the optimizer could not trade
-    marginal: pd.DataFrame            # per optimized name: mu, risk, spread, borrow
+    marginal: pd.DataFrame            # per optimized name: mu, risk, risk_prev, gain, spread, borrow_rate
     risk_by_name: pd.Series
     risk_by_sector: pd.Series
     costs: pd.DataFrame               # per name: trade, spread_cost, borrow_cost
@@ -79,7 +80,8 @@ class Decision:
         return float(np.sqrt(variance * cv.TRADING_DAYS / self.inputs.horizon))
 
     def table(self) -> pd.DataFrame:
-        """One row per name with a position before or after."""
+        """One row per name with a position before or after, and the reason for its trade
+        (core/engine/explain.py)."""
         names = sorted(set(self.weights.index[self.weights.abs() > 1e-6])
                        | set(self.prev.index[self.prev.abs() > 1e-6]))
         t = pd.DataFrame({"sector": self.sectors.reindex(names), "prev": self.prev.reindex(names).fillna(0.0),
@@ -89,6 +91,9 @@ class Decision:
         t["vol_ann"] = (self.inputs.vol * np.sqrt(cv.TRADING_DAYS / self.inputs.horizon)).reindex(names)
         t = t.join(self.marginal, how="left")
         t["frozen"] = t.index.isin(self.frozen.index)
+        t["reason"] = explain.reasons(t, cap=self.spec.constraints.max_weight, binding=self.binding,
+                                      horizon=self.inputs.horizon, zero_view=self.spec.return_model == "zero",
+                                      dropped=self.inputs.dropped)
         return t.sort_values("target", key=np.abs, ascending=False)
 
     def summary(self) -> dict[str, Any]:
@@ -205,7 +210,9 @@ class Engine:
         variance = float(x @ s @ x)
         variance_flat = float(x @ flat_covariance(inputs.cov).to_numpy() @ x)
         expected = inputs.cash + float(inputs.mu @ w)       # cash on everything, plus the excess on w
-        marginal = pd.DataFrame({"mu": inputs.mu, "risk": spec.gamma * (s @ x),
+        risk_prev = spec.gamma * (s @ prev.reindex(inputs.symbols).fillna(0.0).to_numpy())
+        marginal = pd.DataFrame({"mu": inputs.mu, "risk": spec.gamma * (s @ x), "risk_prev": risk_prev,
+                                 "gain": inputs.mu.to_numpy() - risk_prev,
                                  "spread": costs.spreads(inputs.symbols),
                                  "borrow_rate": costs.borrow_rates(inputs.symbols)}, index=inputs.symbols)
         sectors = self.market.universe.set_index("symbol")["sector"]

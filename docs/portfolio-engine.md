@@ -103,7 +103,7 @@ spec = PortfolioSpec(
 )
 d = eng.decide(spec, w_prev=current_weights)           # weights as fractions of the account; CASH ignored
 d.summary()                                            # expected return, vol (reported, section 9), turnover, cost, binding limits, provenance
-d.table()                                              # per name: prev, target, trade, risk share, vol, mu, risk, spread
+d.table()                                              # per name: prev, target, trade, risk share, vol, mu, gain, spread, reason
 d.risk_by_sector
 eng.decide(spec, as_of="2025-04-08")                   # any past session: only data up to then is used
 ```
@@ -113,6 +113,20 @@ eng.decide(spec, as_of="2025-04-08")                   # any past session: only 
 - Held names with too little history are frozen at their weight; names the universe excludes are listed with the reason in `d.summary()["dropped"]`.
 - An impossible spec raises `InfeasibleSpecError` with the reason (for example, too few names for the net exposure asked).
 - HAR refits on a 21-session grid with targets that ended by the refit date; provenance says which.
+- Every name in `d.table()` has a `reason` (`core/engine/explain.py`).
+  Buying a little of name i at the current weights changes the objective by gain_i = μ_i − γ(Σw⁻)_i, against its half-spread (plus borrow when shorting).
+  A trade that follows its own gain is explained by it, and by whether the view or risk drives it.
+  Other trades are forced: a per-name cap, the budget, gross or net exposure, or the other trades (selling a name whose risk they raised offsets them; buying one whose risk they lowered diversifies).
+  Held names the optimizer could not touch say why (too little data, or outside the chosen universe).
+- With `implied_book`, the expected return is backed out of the book (μ = 5Σw), so it is not a forecast; γ below 5 adds risk to the same bets, above 5 trims them.
+
+**Dashboard.** The Optimizer tab (`app/backend/engine.py`, `app/frontend/src/components/OptimizerTab.tsx`) runs `decide` on the book in `data/positions/positions.csv`.
+Pick the universe (held names, sectors, the whole universe, top N by liquidity), the horizon, the three models, γ and the limits.
+It shows the reported vol with the model and flat-check numbers, the trade list with reasons, risk by sector, provenance, and how the reported risk has held up (section 9, live once `risk-evaluate` has scored).
+Market data is cached for 30 minutes; **Reload data** refreshes it.
+
+**Agents.** The portfolio agent's `engine_proposal` tool (`agents/tools/portfolio_tools.py`) takes the same choices plus Black-Litterman views (expected return over the holding period) and returns the explained trade list.
+Like everything here, it is analysis only: no tool or endpoint can place an order.
 
 ## 9. Risk accuracy (measured)
 

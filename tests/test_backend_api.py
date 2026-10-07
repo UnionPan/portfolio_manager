@@ -17,8 +17,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 import agents.tools.portfolio_tools as pt
+from app.backend.engine import EngineData
 from app.backend.main import create_app
 from app.backend.vol import VolData
+from core.costs import CostModel
+from core.engine import MarketData
 from core.portfolio import Portfolio, Position
 
 TICKERS = ["AAPL", "MSFT", "NVDA"]
@@ -119,7 +122,42 @@ class FakeVolLoader:
         return f.assign(target_var=f["forecast_var"], qlike=np.where(f["variant"] == "ewma", 0.4, 0.3))
 
 
-def _client(tmp_path: Path, completion_fn=None, vol_loader=None) -> TestClient:
+ENGINE_SECTORS = {"AAPL": "Mega-cap Tech", "MSFT": "Mega-cap Tech", "GOOG": "Mega-cap Tech",
+                  "NVDA": "Semiconductors", "AMD": "Semiconductors", "AVGO": "Semiconductors"}
+
+
+class FakeEngineMarket:
+    """Stands in for MarketData.from_bigquery: a year and a half of bars on a two-sector market."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.calls = 0
+        self.fail = fail
+
+    def __call__(self) -> MarketData:
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("no usable Google credentials")
+        rng = np.random.default_rng(5)
+        n = 400
+        dates = pd.bdate_range("2025-03-03", periods=n)
+        mkt, semis = rng.normal(0, 0.009, n), rng.normal(0, 0.007, n)
+        frames = []
+        for i, (sym, sec) in enumerate(ENGINE_SECTORS.items()):
+            sd = 0.01 + 0.003 * i
+            r = mkt + (semis if sec == "Semiconductors" else 0) + rng.normal(0, sd, n)
+            close = 100 * np.exp(np.cumsum(r))
+            open_ = np.r_[100.0, close[:-1]] * np.exp(rng.normal(0, 0.3 * sd, n))
+            frames.append(pd.DataFrame({"symbol": sym, "date": dates, "open": open_,
+                                        "high": np.maximum(open_, close) * (1 + abs(rng.normal(0, sd / 2, n))),
+                                        "low": np.minimum(open_, close) * (1 - abs(rng.normal(0, sd / 2, n))),
+                                        "close": close, "volume": 1_000_000}))
+        universe = pd.DataFrame({"symbol": list(ENGINE_SECTORS), "name": list(ENGINE_SECTORS),
+                                 "sector": list(ENGINE_SECTORS.values()), "asset_class": "stock"})
+        return MarketData(pd.concat(frames, ignore_index=True), universe, None,
+                          CostModel(pd.Series(5e-4, index=list(ENGINE_SECTORS))))
+
+
+def _client(tmp_path: Path, completion_fn=None, vol_loader=None, engine_data=None) -> TestClient:
     memo_dir = tmp_path / "memos"
     proposal_dir = tmp_path / "proposals"
     memo_dir.mkdir()
@@ -131,6 +169,7 @@ def _client(tmp_path: Path, completion_fn=None, vol_loader=None) -> TestClient:
         memo_dir=memo_dir, proposal_dir=proposal_dir,
         completion_fn=completion_fn,
         vol_data=VolData(vol_loader or FakeVolLoader()),
+        engine_data=engine_data or EngineData(FakeEngineMarket(), scores=pd.DataFrame),
     )
     return TestClient(app)
 
@@ -225,6 +264,76 @@ def test_vol_unavailable_is_a_clear_503(tmp_path: Path, synthetic_market: None) 
     r = _client(tmp_path, vol_loader=FakeVolLoader(fail=True)).get("/api/vol/overview")
     assert r.status_code == 503
     assert "credentials" in r.json()["detail"]
+
+
+# ---- optimizer (portfolio engine) ----------------------------------- #
+
+
+def test_engine_options(tmp_path: Path, synthetic_market: None) -> None:
+    body = _client(tmp_path).get("/api/engine/options").json()
+    assert {"har_shrunk", "ewma"} <= set(body["models"]["vol"]) and "qis" in body["models"]["corr"]
+    assert "implied_book" in body["models"]["returns"] and body["horizons"] == [1, 3, 5, 10, 21]
+    assert body["sectors"] == ["Mega-cap Tech", "Semiconductors"]
+    assert body["default"]["universe"]["mode"] == "held" and body["default"]["horizon"] == 3
+    assert "nothing is sent to a broker" in body["note"]
+
+
+def test_engine_proposal_explains_every_name(tmp_path: Path, synthetic_market: None) -> None:
+    r = _client(tmp_path).post("/api/engine/decide", json={})
+    assert r.status_code == 200
+    body = r.json()
+    s = body["summary"]
+    rows = {row["symbol"]: row for row in body["rows"]}
+    assert set(rows) == {"AAPL", "MSFT", "NVDA"}                       # held names only (the default)
+    assert all(row["reason"] for row in rows.values())
+    assert s["vol_ann"] == pytest.approx(max(s["vol_ann_model"], s["vol_ann_flat"]))
+    assert s["gross"] <= 1.5 + 1e-6 and s["gross_before"] > 0 and s["horizon"] == 3
+    assert {x["sector"] for x in body["risk_by_sector"]} == {"Mega-cap Tech", "Semiconductors"}
+    assert "vol" in body["provenance"] and body["risk_check"]["backtest"]["book"] == pytest.approx(0.82)
+    assert "nothing is sent to a broker" in body["note"]
+
+
+def test_engine_spec_choices(tmp_path: Path, synthetic_market: None) -> None:
+    client = _client(tmp_path)
+    spec = {"universe": {"mode": "sectors", "sectors": ["Semiconductors"], "include_held": False},
+            "horizon": 10, "vol_model": "ewma", "corr_model": "sector_factor", "return_model": "zero",
+            "constraints": {"kind": "long_only", "max_weight": 0.5}}
+    body = client.post("/api/engine/decide", json=spec).json()
+    rows = {row["symbol"]: row for row in body["rows"]}
+    # held names outside the chosen universe are left as they are; the rest goes to semis
+    assert {s for s, row in rows.items() if not row["frozen"]} <= {"NVDA", "AMD", "AVGO"}
+    assert rows["AAPL"]["frozen"] and rows["AAPL"]["trade"] == 0
+    assert rows["AAPL"]["reason"] == "kept as is: outside the chosen universe"
+    assert sum(row["target"] for row in rows.values()) == pytest.approx(1.0, abs=1e-4)
+    assert body["summary"]["horizon"] == 10 and "fully invested" in body["summary"]["binding"]
+    assert "ewma" in body["provenance"]["vol"].lower()
+    # mistakes come back as a 400 with the reason
+    bad = client.post("/api/engine/decide", json={"constraints": {"kind": "long_only", "max_weight": 0.1}})
+    assert bad.status_code == 400 and "fully invested needs 100%" in bad.json()["detail"]
+    assert client.post("/api/engine/decide", json={"vol_model": "nope"}).status_code == 400
+    assert client.post("/api/engine/decide", json={"horizon": 7}).status_code == 400
+    assert client.post("/api/engine/decide", json={"gamma": -1}).status_code == 422
+
+
+def test_engine_data_is_cached_until_refresh_and_reports_live_risk(tmp_path: Path, synthetic_market: None) -> None:
+    market = FakeEngineMarket()
+    days = pd.bdate_range("2026-01-02", periods=60)
+    scores = pd.DataFrame({"as_of": np.repeat(days, 2), "horizon": 3, "portfolio": "book",
+                           "predicted": 1e-4, "reported": 1e-4,
+                           "realized": np.random.default_rng(0).normal(0, 0.01, 120)})
+    client = _client(tmp_path, engine_data=EngineData(market, scores=lambda: scores))
+    client.get("/api/engine/options")
+    live = client.post("/api/engine/decide", json={}).json()["risk_check"]["live"]["book"]
+    assert market.calls == 1 and live["sessions"] == 60 and 0.6 < live["bias"] < 1.6
+    assert client.post("/api/engine/refresh").json() == {"ok": True}
+    client.get("/api/engine/options")
+    assert market.calls == 2
+
+
+def test_engine_unavailable_is_a_clear_503(tmp_path: Path, synthetic_market: None) -> None:
+    client = _client(tmp_path, engine_data=EngineData(FakeEngineMarket(fail=True), scores=pd.DataFrame))
+    r = client.post("/api/engine/decide", json={})
+    assert r.status_code == 503 and "credentials" in r.json()["detail"]
 
 
 # ---- memos / proposals --------------------------------------------- #

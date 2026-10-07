@@ -310,7 +310,7 @@ class BlackLittermanReturns:
 
 RETURN_MODELS: dict[str, tuple[Callable[..., Any], str]] = {
     "implied_book": (lambda delta=5.0: BlackLittermanReturns([], "book", 0.05, delta),
-                     "implied by your current book: keep its views, fix its risk (delta = gamma)"),
+                     "implied by your current book: optimal as it is at gamma 5; lower gamma adds risk, higher trims it"),
     "zero": (ZeroReturns, "zero: pure risk management (tends toward cash)"),
     "shrunk_hist": (ShrunkHistorical, "trailing mean, shrunk toward the cross-section"),
     "momentum": (lambda ic=0.03: SignalAlpha("momentum", momentum_12_1, ic),

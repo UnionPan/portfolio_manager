@@ -168,3 +168,27 @@ def test_models_and_views(market: MarketData) -> None:
     v1 = eng.inputs(PortfolioSpec(horizon=1)).vol
     v21 = eng.inputs(PortfolioSpec(horizon=21)).vol
     assert (v21 > v1).all()
+
+
+def test_every_trade_has_a_reason(market: MarketData) -> None:
+    eng = Engine(market)
+    book = pd.Series({"A1": 0.45, "B2": 0.2, "B3": 0.1, "A3": -0.1, "NEW": 0.05})
+    loose = LongShort(gross=2.0, net=(0.0, 1.0), max_weight=0.3)
+    # the book is optimal under its own implied returns: only the cap moves it
+    d = eng.decide(PortfolioSpec(constraints=loose), w_prev=book)
+    why = d.table()["reason"]
+    assert why["A1"] == "trim to the 30% limit"
+    assert why["NEW"].startswith("kept as is: under 63 sessions of data")
+    assert why["B2"] == "hold: already where the model wants it"
+    # more risk appetite than the book's: adds explained by expected return against risk
+    d = eng.decide(PortfolioSpec(constraints=loose, gamma=2.0), w_prev=book)
+    why = d.table()["reason"]
+    assert why["B3"].startswith("add: expected return (+") and "outweighs the risk it adds" in why["B3"]
+    # pure risk management, fully invested: risk cuts and the budget explain everything
+    d = eng.decide(PortfolioSpec(return_model="zero", constraints=LongOnly(max_weight=0.4)), w_prev=book)
+    t = d.table()
+    assert t.loc["A1", "reason"] == "trim to the 40% limit"
+    assert (t.loc[t["trade"] < -5e-4, "reason"].str.contains("limit|lowers portfolio risk")).all()
+    assert all(r for r in t["reason"])
+    # the reason is consistent with the marginal numbers it quotes
+    np.testing.assert_allclose(t["gain"].dropna(), (t["mu"] - t["risk_prev"]).dropna())
