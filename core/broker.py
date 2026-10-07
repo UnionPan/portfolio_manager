@@ -162,8 +162,23 @@ class RobinhoodClient:
         self.login()
         return dict(self._rh.load_portfolio_profile() or {})
 
+    def get_total_equity(self) -> float | None:
+        """The account's total value as Robinhood shows it (positions + cash, short-sale
+        proceeds included), or None if the profile lacks it. Like robin_stocks'
+        build_holdings, the extended-hours figure wins when it is newer and larger."""
+        prof = self.get_portfolio_profile()
+        values = []
+        for key in ("equity", "extended_hours_equity"):
+            try:
+                if prof.get(key) not in (None, ""):
+                    values.append(float(prof[key]))
+            except (TypeError, ValueError):
+                continue
+        return max(values) if values else None
+
     def get_cash(self) -> float:
-        """Just the cash balance, as a float in USD."""
+        """Just the cash balance, as a float in USD. On a margin account with shorts this
+        field leaves out the short-sale proceeds; positions.csv uses reconciled_cash()."""
         prof = self.get_account_profile()
         # 'cash' is the standard field; some account types use 'portfolio_cash'.
         for key in ("cash", "portfolio_cash", "buying_power"):
@@ -199,6 +214,10 @@ class RobinhoodClient:
         for ticker, info in raw.items():
             shares = float(info.get("quantity", 0) or 0)
             cost_basis = float(info.get("average_buy_price", 0) or 0)
+            if shares < 0 and cost_basis <= 0:
+                # robin_stocks reports no average price for shorts: unknown, not $0 (which
+                # would book the whole short as a loss)
+                cost_basis = float("nan")
             price = float(info.get("price", 0) or 0)
             equity = float(info.get("equity", 0) or 0)
             pct = float(info.get("percentage", 0) or 0)
@@ -211,14 +230,28 @@ class RobinhoodClient:
                     "last_price": price,
                     "market_value": equity,
                     "equity_pct": pct,
-                    "unrealized_pnl": equity_change,
+                    "unrealized_pnl": equity_change if pd.notna(cost_basis) else float("nan"),
                     "unrealized_pnl_pct": (
-                        equity_change / (shares * cost_basis) if shares * cost_basis else 0.0
+                        equity_change / (shares * cost_basis)
+                        if pd.notna(cost_basis) and shares * cost_basis else float("nan")
                     ),
                     "name": info.get("name", ""),
                 }
             )
         return pd.DataFrame(rows).sort_values("market_value", ascending=False).reset_index(drop=True)
+
+    def reconciled_cash(self, holdings: pd.DataFrame) -> float:
+        """Cash such that positions + cash = the account value Robinhood reports: total
+        equity minus the net value of the positions at the same prices. The account
+        profile's `cash` leaves out short-sale proceeds (and can lag), which understated
+        a long/short account by about the size of its shorts. Falls back to that field
+        if the portfolio profile has no equity."""
+        total = self.get_total_equity()
+        if total is None:
+            logger.warning("no total equity in the portfolio profile; using the account's cash field")
+            return self.get_cash()
+        net_positions = float((holdings["shares"] * holdings["last_price"]).sum()) if len(holdings) else 0.0
+        return total - net_positions
 
     def refresh_positions_csv(
         self,
@@ -240,7 +273,7 @@ class RobinhoodClient:
         path.parent.mkdir(parents=True, exist_ok=True)
 
         holdings = self.get_holdings()
-        cash = self.get_cash() if include_cash else 0.0
+        cash = self.reconciled_cash(holdings) if include_cash else 0.0
         today = date.today().isoformat()
 
         out = pd.DataFrame(

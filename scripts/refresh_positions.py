@@ -18,6 +18,8 @@ import shutil
 import sys
 from pathlib import Path
 
+import pandas as pd
+
 # Make `core` importable when running as a script from project root
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -40,17 +42,26 @@ def main() -> int:
     client.login(force=args.force)
 
     holdings = client.get_holdings()
-    cash = client.get_cash()
+    cash = client.reconciled_cash(holdings)
+    profile_cash = client.get_cash()
 
-    print(f"\n  {len(holdings)} positions, ${cash:,.2f} cash\n")
+    print(f"\n  {len(holdings)} positions, ${cash:,.2f} cash")
+    if abs(cash - profile_cash) >= 0.01:
+        print(f"  (the account profile's cash is ${profile_cash:,.2f}; positions.csv uses ${cash:,.2f} so that "
+              f"positions + cash equal Robinhood's account value: the ${cash - profile_cash:+,.2f} is mostly "
+              f"short-sale proceeds)")
+    unknown = holdings.loc[holdings["cost_basis"].isna(), "ticker"].tolist() if len(holdings) else []
+    if unknown:
+        print(f"  Robinhood gives no average price for {', '.join(unknown)} (shorts): their unrealized P&L shows as -")
+    print()
     if not holdings.empty:
         with_pct = holdings.copy()
         with_pct["equity_pct"] = with_pct["equity_pct"].map(lambda x: f"{x:.2f}%")
-        with_pct["unrealized_pnl_pct"] = with_pct["unrealized_pnl_pct"].map(lambda x: f"{x:+.2%}")
-        with_pct["cost_basis"] = with_pct["cost_basis"].map(lambda x: f"${x:,.2f}")
+        with_pct["unrealized_pnl_pct"] = with_pct["unrealized_pnl_pct"].map(lambda x: "-" if pd.isna(x) else f"{x:+.2%}")
+        with_pct["cost_basis"] = with_pct["cost_basis"].map(lambda x: "-" if pd.isna(x) else f"${x:,.2f}")
         with_pct["last_price"] = with_pct["last_price"].map(lambda x: f"${x:,.2f}")
         with_pct["market_value"] = with_pct["market_value"].map(lambda x: f"${x:,.2f}")
-        with_pct["unrealized_pnl"] = with_pct["unrealized_pnl"].map(lambda x: f"${x:+,.2f}")
+        with_pct["unrealized_pnl"] = with_pct["unrealized_pnl"].map(lambda x: "-" if pd.isna(x) else f"${x:+,.2f}")
         print(with_pct.to_string(index=False))
         print()
 

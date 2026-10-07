@@ -14,6 +14,7 @@ import inspect
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 from core import broker as broker_mod
@@ -200,3 +201,47 @@ def test_pickle_label_falls_back_to_env(
     client.login()
     _, kwargs = fake_rh.login.call_args
     assert kwargs.get("pickle_name") == "from_env"
+
+
+def _long_short_holdings() -> dict:
+    """build_holdings() for a margin account with a short: robin_stocks reports the short with a
+    negative quantity and no average price."""
+    return {
+        "AAPL": {"price": "200.00", "quantity": "100.0000", "average_buy_price": "170.00",
+                 "equity": "20000.00", "equity_change": "3000.00", "percentage": "100.00", "name": "Apple"},
+        "CRWD": {"price": "265.00", "quantity": "-10.0000", "average_buy_price": "0.0000",
+                 "equity": "-2650.00", "equity_change": "-2650.00", "percentage": "-10.00",
+                 "name": "CrowdStrike"},
+    }
+
+
+def test_positions_csv_value_matches_the_account_with_shorts(fake_rh: MagicMock, tmp_path: Path) -> None:
+    """The account profile's cash leaves out the short-sale proceeds; the csv's cash is reconciled
+    so that positions + cash equal the total equity Robinhood reports."""
+    fake_rh.build_holdings.return_value = _long_short_holdings()
+    fake_rh.load_account_profile.return_value = {"cash": "-5000.00"}       # proceeds of 2,568.20 missing
+    true_cash = -5000.00 + 2568.20
+    equity = 100 * 200.0 - 10 * 265.0 + true_cash
+    fake_rh.load_portfolio_profile.return_value = {"equity": f"{equity:.2f}", "extended_hours_equity": None}
+    client = RobinhoodClient()
+    client._logged_in = True
+
+    csv_path = tmp_path / "positions.csv"
+    client.refresh_positions_csv(path=csv_path)
+    portfolio = Portfolio.from_csv(csv_path)
+    assert portfolio.cash == pytest.approx(true_cash)
+    assert portfolio.market_value({"AAPL": 200.0, "CRWD": 265.0}) == pytest.approx(equity)
+    # the short's cost is unknown, not $0: no fake loss of its whole value
+    crwd = next(p for p in portfolio.positions if p.ticker == "CRWD")
+    assert crwd.shares == -10.0 and np.isnan(crwd.cost_basis)
+    pnl = portfolio.unrealized_pnl({"AAPL": 200.0, "CRWD": 265.0})
+    assert pnl["AAPL"] == pytest.approx(3000.0) and np.isnan(pnl["CRWD"])
+
+
+def test_total_equity_prefers_the_newer_extended_hours_figure(fake_rh: MagicMock) -> None:
+    fake_rh.load_portfolio_profile.return_value = {"equity": "1000.00", "extended_hours_equity": "1010.00"}
+    client = RobinhoodClient()
+    client._logged_in = True
+    assert client.get_total_equity() == pytest.approx(1010.0)
+    fake_rh.load_portfolio_profile.return_value = {}
+    assert client.get_total_equity() is None
