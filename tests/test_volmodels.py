@@ -107,6 +107,8 @@ def test_pooling_and_fallbacks() -> None:
     # the shrunk coefficient lies between the stock's own and its sector's
     lo, hi = sorted([stock.loc["LONG", "b_d"], sector.loc["LONG", "b_d"]])
     assert lo - 1e-12 <= shrunk.loc["LONG", "b_d"] <= hi + 1e-12
+    # the new listing borrows the sector's smearing factor, not one estimated from ~70 rows
+    assert shrunk.loc["NEW", "smear"] == pytest.approx(sector.loc["LONG", "smear"], rel=0.05)
     with pytest.raises(ValueError):
         vm.fit_har(ds, pooling="nope")
 

@@ -197,11 +197,15 @@ def fit_har(train: pd.DataFrame, sectors: dict[str, str] | None = None, *,
     global_beta = _ols(df)
     sector_beta = {sec: _ols(g) if len(g) >= min_obs else global_beta
                    for sec, g in df.groupby(sector_of)}
+    # A stock with too little history borrows its sector's smearing factor along with
+    # its coefficients: estimated from a handful of residuals it is mostly noise.
+    sector_smear = {sec: _smear(g, sector_beta[sec]) for sec, g in df.groupby(sector_of)}
 
     rows = []
     for sym, g in df.groupby("symbol"):
         n = len(g)
-        sec_b = sector_beta.get(sectors.get(sym, "_all"), global_beta)
+        sec = sectors.get(sym, "_all")
+        sec_b = sector_beta.get(sec, global_beta)
         if pooling == "sector" or n < min_obs:
             beta, method = sec_b, "sector" if pooling == "sector" else "fallback-sector"
         elif pooling == "stock":
@@ -209,8 +213,9 @@ def fit_har(train: pd.DataFrame, sectors: dict[str, str] | None = None, *,
         else:
             w = n / (n + shrink_k)
             beta, method = w * _ols(g) + (1 - w) * sec_b, "shrunk"
+        smear = sector_smear.get(sec, _smear(g, beta)) if n < min_obs else _smear(g, beta)
         rows.append({"symbol": sym, "b0": beta[0], "b_d": beta[1], "b_w": beta[2],
-                     "b_m": beta[3], "smear": _smear(g, beta), "n_obs": n, "method": method})
+                     "b_m": beta[3], "smear": smear, "n_obs": n, "method": method})
     return HarFit(pd.DataFrame(rows), pooling)
 
 
