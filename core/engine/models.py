@@ -1,0 +1,313 @@
+"""Model registries: vol, correlation and return models, chosen by name in a PortfolioSpec.
+
+Every model receives a MarketView (data dated <= t) and returns forecasts for
+the holding window: sessions t+1+LAG .. t+LAG+H (docs/portfolio-engine.md).
+
+    VOL_MODELS     forecast(view, symbols, H) -> total variance over the window
+    CORR_MODELS    correlation(view, symbols) -> correlation matrix of daily returns
+    RETURN_MODELS  expected(view, symbols, H, vol, cov, book, cash) -> return over the window in
+                   excess of cash (book: the current weights, for models that start from them)
+
+Models keep caches (HAR fits, features) keyed by what they depend on, so a
+backtest that walks forward in time refits only on a fixed grid.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from core import black_litterman as bl
+from core import conventions as cv
+from core import covariance
+from core import volmodels as vm
+from core.engine.market import MarketView
+
+CORR_WINDOW = 252          # trailing sessions of daily returns for correlations
+REFIT_EVERY = 21           # HAR refit grid in a backtest (sessions)
+
+
+# ---------------------------------------------------------------------- #
+# Vol models
+# ---------------------------------------------------------------------- #
+
+
+@dataclass
+class HarVol:
+    """HAR fitted point-in-time: training rows are those whose holding window had
+    ended by the refit date, so no label from after t is used."""
+
+    pooling: str
+    refit_every: int = REFIT_EVERY
+    _fits: dict[tuple[int, pd.Timestamp], vm.HarFit] = field(default_factory=dict, repr=False)
+    _features: dict[int, pd.DataFrame] = field(default_factory=dict, repr=False)
+
+    @property
+    def name(self) -> str:
+        return f"har_{self.pooling}"
+
+    def _ds(self, view: MarketView, horizon: int) -> pd.DataFrame:
+        # Features at t only use variances <= t; targets are only read through the cutoff below.
+        if horizon not in self._features:
+            self._features[horizon] = vm.har_features(view.market.variance, horizon, lag=cv.LAG)
+        return self._features[horizon]
+
+    def fit_at(self, view: MarketView, horizon: int) -> tuple[vm.HarFit, pd.Timestamp]:
+        sessions = view.sessions
+        i = len(sessions) - 1
+        anchor_i = i - (i % self.refit_every) if self.refit_every > 1 else i
+        anchor = pd.Timestamp(sessions[anchor_i])
+        key = (horizon, anchor)
+        if key not in self._fits:
+            cutoff_i = anchor_i - horizon - cv.LAG
+            if cutoff_i < 0:
+                raise ValueError(f"not enough history before {anchor.date()} to fit HAR")
+            ds = self._ds(view, horizon)
+            train = ds[ds["date"] <= pd.Timestamp(sessions[cutoff_i])]
+            sectors = dict(zip(view.universe["symbol"], view.universe["sector"], strict=False))
+            self._fits[key] = vm.fit_har(train, sectors, pooling=self.pooling)
+        return self._fits[key], anchor
+
+    def forecast(self, view: MarketView, symbols: list[str], horizon: int) -> pd.Series:
+        fit, _ = self.fit_at(view, horizon)
+        ds = self._ds(view, horizon)
+        today = ds[(ds["date"] == view.t) & ds["symbol"].isin(symbols)].dropna(subset=list(vm.FEATURES))
+        pred = fit.predict(today)
+        return pd.Series(pred.to_numpy(), index=today["symbol"].to_numpy()).reindex(symbols)
+
+    def describe(self, view: MarketView, horizon: int) -> str:
+        _, anchor = self.fit_at(view, horizon)
+        return f"{self.name} fit on data to {anchor.date()} (target window t+{1 + cv.LAG}..t+{cv.LAG + horizon})"
+
+
+@dataclass
+class EwmaVol:
+    """RiskMetrics EWMA (lambda 0.94) of daily variance, times H."""
+
+    lam: float = 0.94
+    _s2: pd.DataFrame | None = field(default=None, repr=False)
+
+    name: str = "ewma"
+
+    def forecast(self, view: MarketView, symbols: list[str], horizon: int) -> pd.Series:
+        if self._s2 is None:
+            v = view.market.variance
+            s2 = v.groupby("symbol")["var"].transform(lambda s: s.ewm(alpha=1 - self.lam, adjust=False).mean())
+            self._s2 = v.assign(s2=s2).pivot(index="date", columns="symbol", values="s2")
+        row = self._s2.loc[: view.t].iloc[-1] if len(self._s2.loc[: view.t]) else pd.Series(dtype=float)
+        return (horizon * row).reindex(symbols)
+
+    def describe(self, view: MarketView, horizon: int) -> str:
+        return f"EWMA lambda {self.lam}"
+
+
+@dataclass
+class PublishedVol:
+    """The forecasts the production pipeline published for t (BigQuery pm_ml.forecasts):
+    the champion of vol-har-h<H>. Only exists for sessions since publishing began."""
+
+    name: str = "published"
+    _rows: pd.DataFrame | None = field(default=None, repr=False)
+
+    def _published(self) -> pd.DataFrame:
+        if self._rows is None:
+            from core import bq
+
+            self._rows = bq.forecasts()
+        return self._rows
+
+    def _champion(self, view: MarketView, horizon: int) -> pd.DataFrame:
+        f = self._published()
+        lag = f["lag"].fillna(0).astype(int) if "lag" in f else 0
+        f = f[(f["as_of"] == view.t) & (f["horizon"] == horizon) & (lag == cv.LAG) & (f["variant"] != "ewma")]
+        if f.empty:
+            raise ValueError(f"no published H={horizon} forecasts for {view.t.date()}")
+        return f
+
+    def forecast(self, view: MarketView, symbols: list[str], horizon: int) -> pd.Series:
+        f = self._champion(view, horizon)
+        return f.set_index("symbol")["forecast_var"].reindex(symbols)
+
+    def describe(self, view: MarketView, horizon: int) -> str:
+        f = self._champion(view, horizon)
+        return f"published {f['model_name'].iloc[0]} v{f['model_version'].iloc[0]} ({f['variant'].iloc[0]})"
+
+
+VOL_MODELS: dict[str, tuple[Callable[[], Any], str]] = {
+    "har_shrunk": (lambda: HarVol("shrunk"), "HAR per stock, shrunk toward its sector (refit monthly)"),
+    "har_sector": (lambda: HarVol("sector"), "HAR, one regression per sector (refit monthly)"),
+    "har_stock": (lambda: HarVol("stock"), "HAR, one regression per stock (refit monthly)"),
+    "ewma": (EwmaVol, "RiskMetrics EWMA, the baseline"),
+    "published": (PublishedVol, "the production champion's published forecast (live dates only)"),
+}
+
+
+# ---------------------------------------------------------------------- #
+# Correlation models
+# ---------------------------------------------------------------------- #
+
+
+def returns_window(view: MarketView, symbols: list[str], window: int = CORR_WINDOW) -> np.ndarray:
+    """Trailing daily total returns, demeaned per symbol; missing days filled with 0
+    (which shrinks a short-history name's correlations toward zero)."""
+    tr = view.total_returns[symbols].tail(window)
+    return (tr - tr.mean()).fillna(0.0).to_numpy()
+
+
+@dataclass
+class EstimatorCorr:
+    name: str
+    estimator: Callable[[np.ndarray], np.ndarray]
+    window: int = CORR_WINDOW
+
+    def correlation(self, view: MarketView, symbols: list[str]) -> pd.DataFrame:
+        c = covariance.to_correlation(self.estimator(returns_window(view, symbols, self.window)))
+        return pd.DataFrame(c, index=symbols, columns=symbols)
+
+    def describe(self, view: MarketView) -> str:
+        return f"{self.name} on {self.window} sessions to {view.t.date()}"
+
+
+@dataclass
+class SectorFactorCorr:
+    window: int = CORR_WINDOW
+    name: str = "sector_factor"
+
+    def correlation(self, view: MarketView, symbols: list[str]) -> pd.DataFrame:
+        sectors = view.universe.set_index("symbol")["sector"].reindex(symbols).fillna("Other").to_numpy()
+        c = covariance.to_correlation(covariance.sector_factor(returns_window(view, symbols, self.window), sectors))
+        return pd.DataFrame(c, index=symbols, columns=symbols)
+
+    def describe(self, view: MarketView) -> str:
+        return f"market + sector factors on {self.window} sessions to {view.t.date()}"
+
+
+CORR_MODELS: dict[str, tuple[Callable[[], Any], str]] = {
+    "qis": (lambda: EstimatorCorr("qis", covariance.qis), "nonlinear shrinkage (QIS), 1 year"),
+    "ledoit_wolf": (lambda: EstimatorCorr("ledoit_wolf", covariance.ledoit_wolf), "Ledoit-Wolf linear shrinkage, 1 year"),
+    "sector_factor": (SectorFactorCorr, "market + sector factor model, 1 year"),
+    "sample": (lambda: EstimatorCorr("sample", covariance.sample), "sample correlation, 1 year (noisy)"),
+}
+
+
+# ---------------------------------------------------------------------- #
+# Return models
+# ---------------------------------------------------------------------- #
+
+
+def zscore(x: pd.Series, clip: float = 3.0) -> pd.Series:
+    """Cross-sectional z-score, winsorized at +-clip, re-standardized."""
+    x = x.astype(float)
+    z = ((x - x.mean()) / x.std()).clip(-clip, clip)
+    return (z - z.mean()) / z.std() if z.std() > 0 else z * 0.0
+
+
+@dataclass
+class ZeroReturns:
+    name: str = "zero"
+
+    def expected(self, view, symbols, horizon, vol, cov, book=None, cash=0.0) -> pd.Series:
+        return pd.Series(0.0, index=symbols)
+
+    def describe(self, view: MarketView, horizon: int) -> str:
+        return "zero (pure risk management)"
+
+
+@dataclass
+class ShrunkHistorical:
+    """Trailing mean daily return, shrunk toward the cross-sectional mean, times H."""
+
+    window: int = 252
+    shrink: float = 0.9
+    name: str = "shrunk_hist"
+
+    def expected(self, view, symbols, horizon, vol, cov, book=None, cash=0.0) -> pd.Series:
+        m = view.total_returns[symbols].tail(self.window).mean().fillna(0.0)
+        return ((1 - self.shrink) * m + self.shrink * m.mean()) * horizon - cash
+
+    def describe(self, view: MarketView, horizon: int) -> str:
+        return f"trailing {self.window}-session mean shrunk {self.shrink:.0%} toward the cross-section"
+
+
+@dataclass
+class SignalAlpha:
+    """Grinold: alpha = IC x vol over the window x z-score of the signal."""
+
+    name: str
+    signal: Callable[[pd.DataFrame], pd.Series]   # trailing returns (dates x symbols) -> score
+    ic: float
+
+    def expected(self, view, symbols, horizon, vol, cov, book=None, cash=0.0) -> pd.Series:
+        score = self.signal(view.total_returns[symbols])
+        z = zscore(score.reindex(symbols)).fillna(0.0)
+        return self.ic * vol.reindex(symbols).fillna(vol.median()) * z
+
+    def describe(self, view: MarketView, horizon: int) -> str:
+        return f"{self.name} alpha, IC {self.ic}"
+
+
+def momentum_12_1(tr: pd.DataFrame) -> pd.Series:
+    """Log return from 252 to 21 sessions ago."""
+    lr = np.log1p(tr)
+    return lr.iloc[-252:-21].sum(min_count=150)
+
+
+def reversal_5(tr: pd.DataFrame) -> pd.Series:
+    """Minus the last 5 sessions' log return."""
+    return -np.log1p(tr).iloc[-5:].sum(min_count=3)
+
+
+@dataclass
+class BlackLittermanReturns:
+    """Black-Litterman posterior mean (core.black_litterman) in holding-window units.
+
+    views: list of core.black_litterman.View with view_return per holding window.
+    prior: "book" (the returns that make your current book optimal: delta Σ w_book),
+           "equal" (equal-weight equilibrium) or "zero".
+    With prior "book" and no views this is the implied_book model.
+    """
+
+    views: list[bl.View] = field(default_factory=list)
+    prior: str = "zero"
+    tau: float = 0.05
+    delta: float = 2.5
+    name: str = "black_litterman"
+
+    def expected(self, view, symbols, horizon, vol, cov, book=None, cash=0.0) -> pd.Series:
+        if self.prior == "book":
+            w = (book if book is not None else pd.Series(dtype=float)).reindex(symbols).fillna(0.0)
+        else:
+            w = pd.Series(0.0 if self.prior == "zero" else 1.0 / len(symbols), index=symbols)
+        views = [v for v in self.views if all(a in symbols for a in v.assets)]
+        res = bl.black_litterman(cov, w, views, risk_aversion=self.delta, tau=self.tau)
+        return res.posterior_mean.reindex(symbols)
+
+    def describe(self, view: MarketView, horizon: int) -> str:
+        if self.prior == "book" and not self.views:
+            return f"implied by your current book (delta {self.delta})"
+        return f"Black-Litterman, {len(self.views)} view(s), {self.prior} prior (delta {self.delta})"
+
+
+RETURN_MODELS: dict[str, tuple[Callable[..., Any], str]] = {
+    "implied_book": (lambda delta=5.0: BlackLittermanReturns([], "book", 0.05, delta),
+                     "implied by your current book: keep its views, fix its risk (delta = gamma)"),
+    "zero": (ZeroReturns, "zero: pure risk management (tends toward cash)"),
+    "shrunk_hist": (ShrunkHistorical, "trailing mean, shrunk toward the cross-section"),
+    "momentum": (lambda ic=0.03: SignalAlpha("momentum", momentum_12_1, ic),
+                 "12-1 month momentum alpha (Grinold, IC 0.03 measured at H=3)"),
+    "reversal": (lambda ic=0.018: SignalAlpha("reversal", reversal_5, ic),
+                 "5-day reversal alpha (Grinold, IC 0.018 measured at H=3)"),
+    "black_litterman": (lambda views=(), prior="book", tau=0.05, delta=5.0:
+                        BlackLittermanReturns(list(views), prior, tau, delta),
+                        "Black-Litterman: your views on top of your current book"),
+}
+
+
+def options() -> dict[str, dict[str, str]]:
+    """Registry names and descriptions, for front-ends."""
+    return {kind: {k: d for k, (_, d) in reg.items()}
+            for kind, reg in (("vol", VOL_MODELS), ("corr", CORR_MODELS), ("returns", RETURN_MODELS))}

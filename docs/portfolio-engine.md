@@ -31,6 +31,7 @@ Status: draft for review; nothing here is implemented yet unless marked.
 
 - w⁻_t: the pre-trade portfolio, drifted with prices to the latest known close (session t).
   Drift during session t+1 is unknown at τ_t and ignored.
+- μ̂ is the expected return in excess of cash; the portfolio's expected total return is the cash return plus wᵀμ̂ (financing at the cash rate). Cash then drops out of the objective as a constant.
 - γ > 0: risk aversion, in the same units as μ̂ and Σ̂ (both per horizon, not annualized).
 - **Costs** c_t(Δw) = Σᵢ sᵢ|Δwᵢ| + Σᵢ bᵢ (H/252) max(−wᵢ, 0):
   sᵢ is the half-spread estimated from the 5-minute quotes (commissions are zero), bᵢ the annual short-borrow rate.
@@ -83,3 +84,33 @@ One object picks everything above:
 | return model | `zero`, `shrunk_hist`, `momentum`, `black_litterman(views)` |
 | γ, costs, constraints | risk aversion; spread/borrow model; `long_only` or `long_short(G, a, b, u)` |
 | as of | the decision date t |
+
+## 8. Using the engine (notebooks; the dashboard and agents call the same code)
+
+```python
+import pandas as pd
+from core.engine import Engine, PortfolioSpec, Universe, LongShort, LongOnly, options
+
+eng = Engine.from_bigquery()          # ~8 s: bars (history_start applied), dividends, universe, quotes
+options()                             # the model registries with descriptions
+
+spec = PortfolioSpec(
+    universe=Universe(held_only=True),                 # or sectors=(...), symbols=(...), top_n=40
+    horizon=3,                                         # 1, 3, 5, 10 or 21 sessions
+    vol_model="har_shrunk", corr_model="qis",
+    return_model="implied_book",                       # your book as the prior; or zero, momentum, black_litterman, ...
+    gamma=5.0,
+    constraints=LongShort(gross=1.5, net=(0.0, 1.0), max_weight=0.15),
+)
+d = eng.decide(spec, w_prev=current_weights)           # weights as fractions of the account; CASH ignored
+d.summary()                                            # expected return, vol, turnover, cost, binding limits, provenance
+d.table()                                              # per name: prev, target, trade, risk share, vol, mu, risk, spread
+d.risk_by_sector
+eng.decide(spec, as_of="2025-04-08")                   # any past session: only data up to then is used
+```
+
+- `implied_book` backs out the returns that make the current book optimal (μ = γ Σ w_book, excess of cash), so with no limit binding the proposal is the book itself; limits, costs and any views move it from there.
+  `zero` has no return premium at all and therefore tends toward cash.
+- Held names with too little history are frozen at their weight; names the universe excludes are listed with the reason in `d.summary()["dropped"]`.
+- An impossible spec raises `InfeasibleSpecError` with the reason (for example, too few names for the net exposure asked).
+- HAR refits on a 21-session grid with targets that ended by the refit date; provenance says which.
