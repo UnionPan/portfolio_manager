@@ -289,7 +289,7 @@ def test_engine_proposal_explains_every_name(tmp_path: Path, synthetic_market: N
     assert s["vol_ann"] == pytest.approx(max(s["vol_ann_model"], s["vol_ann_flat"]))
     assert s["gross"] <= 1.5 + 1e-6 and s["gross_before"] > 0 and s["horizon"] == 3
     assert {x["sector"] for x in body["risk_by_sector"]} == {"Mega-cap Tech", "Semiconductors"}
-    assert "vol" in body["provenance"] and body["risk_check"]["backtest"]["book"] == pytest.approx(0.82)
+    assert "vol" in body["provenance"] and body["risk_check"]["backtest"]["book"] == pytest.approx(0.92)
     assert "nothing is sent to a broker" in body["note"]
 
 

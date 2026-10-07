@@ -148,10 +148,10 @@ Bias is mean(R²) / mean(predicted variance): 1 is calibrated, above 1 means the
 Intervals are 90% block-bootstrap intervals over dates.
 The comparison runs weekly in MLflow experiment `risk-model` (job `risk-backtest`).
 
-**What we found** (2020-01 to 2026-09, as of 2026-10-07):
+**What we found** (2020-01 to 2026-09, as of 2026-10-07; rerun after the look-ahead fix in 52b59b2):
 
-1. Diversified books are calibrated with every model (bias 0.8 to 1.1).
-2. Optimized books are not: the model's own variance understates the realized variance of minimum-variance books by 1.5-1.8x long-only and 2.7-4.0x long/short.
+1. Diversified books are calibrated with every model (bias 0.8 to 1.2).
+2. Optimized books are not: the model's own variance understates the realized variance of minimum-variance books by 1.4-1.8x long-only and 2.8-3.8x long/short.
    Every estimator shows it, including QIS.
 3. An oracle check explains it.
    We re-scored the same books once with realized vols and once with realized correlations.
@@ -167,23 +167,24 @@ Realized over reported variance for the default risk model (HAR shrunk × QIS), 
 
 | Book | H=1 | H=3 | H=5 | H=10 | H=21 |
 |---|---|---|---|---|---|
-| discretionary-style | 0.85 (0.75-0.94) | 0.82 (0.76-0.89) | 0.84 (0.78-0.92) | 0.90 (0.78-0.99) | 1.01 (0.84-1.13) |
-| equal weight | 0.96 (0.78-1.14) | 0.92 (0.77-1.08) | 0.90 (0.75-1.06) | 1.04 (0.80-1.23) | 1.12 (0.81-1.31) |
-| min variance, long-only | 0.95 (0.70-1.22) | 1.08 (0.82-1.36) | 1.00 (0.80-1.22) | 1.17 (0.80-1.35) | 1.12 (0.68-1.33) |
-| min variance, long/short | 1.21 (0.92-1.53) | 1.54 (1.13-2.03) | 1.44 (1.12-1.80) | 1.80 (1.23-2.17) | 1.72 (0.83-2.17) |
-| min variance, long/short, model alone | 2.72 | 3.44 | 3.18 | 3.96 | 3.73 |
+| discretionary-style | 0.92 (0.82-1.01) | 0.92 (0.85-1.00) | 0.91 (0.84-1.00) | 1.02 (0.90-1.11) | 1.09 (0.94-1.22) |
+| equal weight | 0.99 (0.81-1.17) | 0.94 (0.79-1.10) | 0.91 (0.77-1.08) | 1.07 (0.82-1.26) | 1.15 (0.84-1.35) |
+| min variance, long-only | 0.96 (0.72-1.22) | 1.10 (0.85-1.39) | 1.02 (0.83-1.24) | 1.18 (0.83-1.36) | 1.08 (0.69-1.28) |
+| min variance, long/short | 1.26 (0.94-1.62) | 1.55 (1.17-2.00) | 1.47 (1.15-1.82) | 1.79 (1.25-2.13) | 1.66 (0.84-2.10) |
+| min variance, long/short, model alone | 2.77 | 3.36 | 3.17 | 3.84 | 3.53 |
 
 Decision dates: about 340 for H ≤ 5, 170 for H = 10, 80 for H = 21, so long-horizon intervals are wide.
 
 **Which risk model builds the lowest-risk books.**
-HAR × QIS has lower realized minimum-variance long-only risk than today's method, trailing Ledoit-Wolf: 14.5% vs 15.6% at H = 5 (p = 0.04) and 15.7% vs 17.0% at H = 10 (p = 0.07).
-It also beats EWMA × QIS at H = 5 and 10 (p ≤ 0.02).
+HAR × QIS builds lower-risk minimum-variance long-only books than today's method, trailing Ledoit-Wolf, at every horizon from 3 sessions on: 14.9% vs 15.5% at H = 5, 16.1% vs 17.0% at H = 10, 15.7% vs 16.9% at H = 21.
+The edge over trailing Ledoit-Wolf is not significant at 5% (p = 0.06 to 0.25).
+Against EWMA × QIS it is: p = 0.003 at H = 5 and 0.005 at H = 10.
 HAR × Ledoit-Wolf and HAR × sector factors are not significantly different, and no candidate beats the default at p < 0.05 at any horizon.
-The default stays HAR × QIS.
+The default stays HAR × QIS: the lowest or nearly lowest realized risk everywhere, and no evidence against it.
 
 **Known limits.**
-- Heavily hedged long/short books are still understated by 1.2-1.8x in variance (10-35% in vol): read their reported vol as a floor.
-- At H ≤ 5 diversified books are overstated by about 15% in variance (about 8% in vol), because the HAR vols forecast a range-based variance proxy that runs above close-to-close return variance.
+- Heavily hedged long/short books are still understated by 1.3-1.8x in variance (12-35% in vol): read their reported vol as a floor.
+- At H ≤ 5 diversified books are overstated by about 8% in variance (about 4% in vol), because the HAR vols forecast a range-based variance proxy that runs above close-to-close return variance.
   It is left as is: it errs on the safe side for a discretionary book, and lowering the vols would widen the gap for optimized books.
 - A worst-case optimizer (minimize the larger of model and flat variance) lowered realized minimum-variance risk by 4-10% in an experiment, but its own reported risk is again understated.
   It is a candidate for the decision backtests (M5), not the default.
@@ -227,34 +228,34 @@ At H = 5:
 
 | Policy | Net return | Vol | Sharpe | Max drawdown | Turnover | Cost |
 |---|---|---|---|---|---|---|
-| equal weight | 25.0% | 26.7% | 0.82 | -43.5% | 3.2x | 0.1% |
-| inverse vol | 22.1% | 22.2% | 0.83 | -36.1% | 6.5x | 0.1% |
-| minimum variance | 12.9% | 15.3% | 0.61 | -24.4% | 9.9x | 0.1% |
-| momentum, long-only | 28.3% | 23.5% | 1.01 | -27.7% | 11.2x | 0.2% |
-| momentum, long/short | 16.9% | 21.9% | 0.64 | -22.2% | 18.2x | 1.1% |
-| momentum, long/short, γ = 2 | 28.0% | 27.4% | 0.90 | -23.5% | 18.3x | 1.2% |
-| reversal, long/short | -2.5% | 14.3% | -0.39 | -36.1% | 86x | 2.2% |
+| equal weight | 26.0% | 26.7% | 0.85 | -42.5% | 3.2x | 0.1% |
+| inverse vol | 23.5% | 22.3% | 0.88 | -35.5% | 6.5x | 0.1% |
+| minimum variance | 15.1% | 15.3% | 0.74 | -23.4% | 10.2x | 0.1% |
+| momentum, long-only | 27.8% | 22.6% | 1.03 | -27.1% | 11.2x | 0.2% |
+| momentum, long/short | 14.5% | 21.1% | 0.56 | -28.2% | 17.8x | 1.1% |
+| momentum, long/short, γ = 2 | 20.5% | 26.4% | 0.69 | -24.1% | 18.3x | 1.1% |
+| reversal, long/short | -1.7% | 14.5% | -0.32 | -31.7% | 91x | 2.3% |
 
 Differences in net return per year, paired by window (HAC t in brackets):
 
 | Comparison | H | 2020-26 | 2020-22 | 2023-26 |
 |---|---|---|---|---|
-| momentum long-only vs minimum variance | 5 | +14.5% (2.4) | +7.7% (0.9) | +20.0% (2.4) |
-| momentum long-only vs minimum variance | 21 | +11.0% (2.4) | +8.9% (1.2) | +12.8% (2.2) |
-| momentum long-only vs equal weight | 5 | +1.8% (0.3) | +9.4% (1.2) | -4.3% (-0.5) |
-| momentum long/short (γ = 2) vs cash | 5 | +24.5% (2.2) | +5.5% (0.5) | +39.9% (2.3) |
-| momentum long/short (γ = 2) vs cash | 21 | +20.5% (1.8) | -4.1% (-0.4) | +40.7% (2.7) |
-| reversal long/short vs cash | 5 | -5.5% (-1.0) | -5.4% (-0.5) | -5.6% (-1.1) |
-| minimum variance vs equal weight | 5 | -12.6% (-1.8) | +1.7% (0.2) | -24.3% (-2.5) |
+| momentum long-only vs minimum variance | 5 | +12.0% (2.1) | +4.8% (0.6) | +17.8% (2.2) |
+| momentum long-only vs minimum variance | 21 | +9.5% (2.4) | +7.5% (1.2) | +11.1% (2.2) |
+| momentum long-only vs equal weight | 5 | +0.4% (0.1) | +7.7% (0.9) | -5.5% (-0.6) |
+| momentum long/short (γ = 2) vs cash | 5 | +18.1% (1.7) | +2.6% (0.2) | +30.8% (1.8) |
+| momentum long/short (γ = 2) vs cash | 21 | +15.6% (1.5) | -6.8% (-0.8) | +33.9% (2.2) |
+| reversal long/short vs cash | 5 | -4.6% (-0.8) | -4.9% (-0.5) | -4.4% (-0.7) |
+| minimum variance vs equal weight | 5 | -11.5% (-1.7) | +2.9% (0.3) | -23.2% (-2.4) |
 
 **What we conclude.**
 1. Momentum adds return to the same risk model and limits, but almost all of it came in 2023-26; in 2020-22 it was flat.
-   It does not beat simply holding everything equally.
+   It does not beat simply holding everything equally, and the market-neutral momentum book's return over cash is significant at 5% only at H = 3.
 2. Two biases flatter these numbers.
    The universe is today's catalog, so its names are partly there because they rose, a tailwind for long momentum.
    Today's quoted spreads are applied to every year.
-3. Reversal, low volatility and the 52-week high add nothing after costs; reversal trades about 86 times its capital a year.
-4. Minimum variance did its job (vol 15% against 27%, max drawdown -24% against -44%) at a lower Sharpe in this universe, where risk paid in 2023-26.
+3. Reversal, low volatility and the 52-week high add nothing after costs; reversal trades about 90 times its capital a year.
+4. Minimum variance did its job (vol 15% against 27%, max drawdown -23% against -43%) at a lower Sharpe in this universe, where risk paid in 2023-26.
 5. Defaults stay as they are: `implied_book` (your own bets, risk-managed) at H = 3 with γ = 5.
    Momentum is available as a return model or as a Black-Litterman view, and its IC switches it off if the record fades.
    No return model is promoted automatically; the weekly job's `evidence` tag shows which comparisons currently hold at p < 0.05.

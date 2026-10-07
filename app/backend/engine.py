@@ -158,11 +158,11 @@ def _risk_check(scores: pd.DataFrame, horizon: int) -> dict[str, Any]:
 
 # Realized / reported variance, 2020-01 to 2026-09, HAR shrunk x QIS (docs/portfolio-engine.md, section 9).
 BACKTEST_BIAS = {
-    1: {"book": 0.85, "gmv_long_only": 0.95, "gmv_long_short": 1.21},
-    3: {"book": 0.82, "gmv_long_only": 1.08, "gmv_long_short": 1.54},
-    5: {"book": 0.84, "gmv_long_only": 1.00, "gmv_long_short": 1.44},
-    10: {"book": 0.90, "gmv_long_only": 1.17, "gmv_long_short": 1.80},
-    21: {"book": 1.01, "gmv_long_only": 1.12, "gmv_long_short": 1.72},
+    1: {"book": 0.92, "gmv_long_only": 0.96, "gmv_long_short": 1.26},
+    3: {"book": 0.92, "gmv_long_only": 1.10, "gmv_long_short": 1.55},
+    5: {"book": 0.91, "gmv_long_only": 1.02, "gmv_long_short": 1.47},
+    10: {"book": 1.02, "gmv_long_only": 1.18, "gmv_long_short": 1.79},
+    21: {"book": 1.09, "gmv_long_only": 1.08, "gmv_long_short": 1.66},
 }
 
 
