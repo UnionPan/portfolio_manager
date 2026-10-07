@@ -250,7 +250,7 @@ Differences in net return per year, paired by window (HAC t in brackets):
 
 **What we conclude.**
 1. Momentum adds return to the same risk model and limits, but almost all of it came in 2023-26; in 2020-22 it was flat.
-   It does not beat simply holding everything equally, and the market-neutral momentum book's return over cash is significant at 5% only at H = 3.
+   It does not beat simply holding everything equally, and the market-neutral momentum book's return over cash is significant at 5% (one-sided) only at H = 3, and for the γ = 2 book also at H = 5.
 2. Two biases flatter these numbers.
    The universe is today's catalog, so its names are partly there because they rose, a tailwind for long momentum.
    Today's quoted spreads are applied to every year.
