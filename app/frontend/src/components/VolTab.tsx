@@ -20,7 +20,7 @@ const COLUMNS: { key: SortKey; label: string; title: string }[] = [
 ];
 
 function pctSigned(x: number | null, digits = 1): string {
-  if (x == null) return "—";
+  if (x == null) return "-";
   const shown = Math.abs(x * 100).toFixed(digits);
   if (Number(shown) === 0) return `${shown}%`;  // no "−0%"
   return `${x > 0 ? "+" : "−"}${shown}%`;
@@ -75,23 +75,23 @@ function Summary({ data, onRefresh, refreshing }: { data: VolOverview; onRefresh
     <div className="panel metrics vol-summary">
       <div className="metric">
         <div className="label">Data through</div>
-        <div className="value">{data.data_date ?? "—"}</div>
+        <div className="value">{data.data_date ?? "-"}</div>
       </div>
       <div className="metric">
         <div className="label">Forecast made</div>
-        <div className="value">{data.forecast_date ?? "—"}</div>
+        <div className="value">{data.forecast_date ?? "-"}</div>
         <div className="sub">for the {data.horizon} session{data.horizon === 1 ? "" : "s"} after the next close</div>
       </div>
       <div className="metric">
         <div className="label">Champion</div>
         <div className="value">
-          {data.champion ? `${data.champion.model_name} v${data.champion.model_version}` : "—"}
+          {data.champion ? `${data.champion.model_name} v${data.champion.model_version}` : "-"}
         </div>
         <div className="sub">{champ ? MODEL_LABEL(champ.name) : "no published forecast"}</div>
       </div>
       <div className="metric">
         <div className="label">Backtest QLIKE</div>
-        <div className="value">{champ ? champ.qlike_backtest.toFixed(3) : "—"}</div>
+        <div className="value">{champ ? champ.qlike_backtest.toFixed(3) : "-"}</div>
         <div className="sub">
           {base && `EWMA ${base.qlike_backtest.toFixed(3)}`}
           {edge != null && <span className={edge < 0 ? "pos" : "neg"}> · {pctSigned(edge, 0)}</span>}
@@ -102,7 +102,7 @@ function Summary({ data, onRefresh, refreshing }: { data: VolOverview; onRefresh
         <div className="value">{champ?.live?.qlike_window != null ? champ.live.qlike_window.toFixed(3) : "pending"}</div>
         <div className="sub">
           {champ?.live
-            ? `${champ.live.sessions_window} sessions · EWMA ${base?.live?.qlike_window != null ? base.live.qlike_window.toFixed(3) : "—"}`
+            ? `${champ.live.sessions_window} sessions · EWMA ${base?.live?.qlike_window != null ? base.live.qlike_window.toFixed(3) : "-"}`
             : `first score ${data.horizon} sessions after a forecast`}
         </div>
       </div>

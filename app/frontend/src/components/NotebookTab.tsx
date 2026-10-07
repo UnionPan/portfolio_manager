@@ -1,7 +1,7 @@
 // The console embeds the full local JupyterLab (served by scripts/run_lab.py on
 // :8889, scoped to the workspace root) in an iframe. That gives a real local
-// workspace — file browser, runnable notebooks, editors, terminals, and file
-// management — instead of a single scratch notebook. The same URL backs the
+// workspace (file browser, runnable notebooks, editors, terminals, and file
+// management) instead of a single scratch notebook. The same URL backs the
 // header's "Open Lab" pop-out button.
 // No token by default: the local Lab runs with auth disabled (see run_lab.py)
 // because a cross-origin iframe can't carry Lab's auth cookie over http.

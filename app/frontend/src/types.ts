@@ -5,8 +5,8 @@ export interface Holdings {
   market_value: number;
   cash: number;
   n_positions: number;
-  weights: Record<string, number>;
-  unrealized_pnl: Record<string, number>;
+  weights: Record<string, number>;          // shares of the account value; CASH included, shorts negative
+  unrealized_pnl: Record<string, number | null>;   // null when the cost basis is unknown
   missing_prices: string[];
 }
 

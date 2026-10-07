@@ -74,7 +74,7 @@ export default function AgentTab({ title, placeholder, emptyHint, list, read, ru
           </button>
           <span className="muted">
             {DEMO_MODE
-              ? "Demo mode: agents run locally against live data — the sample below shows what a run produces."
+              ? "Demo mode: agents run locally against live data; the sample below shows what a run produces."
               : "Writes its output as a file below."}
           </span>
         </div>

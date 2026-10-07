@@ -43,7 +43,7 @@ export default function Frontier() {
           <span>FRONTIER ▸ {data.lookback_days}-DAY · {data.n_points} POINTS</span>
           <span>UNIT: % ANNUALIZED</span>
         </div>
-        <ResponsiveContainer width="100%" height={360}>
+        <ResponsiveContainer width="100%" height={320}>
           {/* A scatter chart, so every series is placed by its own (vol, ret): in a ComposedChart the
               scatter points did not share the line's numeric x scale. The frontier is a scatter drawn as a line. */}
           <ScatterChart margin={{ top: 4, right: 18, bottom: 22, left: 6 }}>

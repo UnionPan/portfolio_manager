@@ -56,7 +56,7 @@ export default function App() {
               Portfolio Manager
               {DEMO_MODE && <span className="demo-badge">STATIC DEMO · SYNTHETIC DATA</span>}
             </h1>
-            <div className="sub">an analytical broadsheet — research &amp; rebalance proposals</div>
+            <div className="sub">an analytical broadsheet · research &amp; rebalance proposals</div>
           </div>
         </div>
         <hr className="masthead-rule" />
@@ -97,7 +97,7 @@ export default function App() {
         <AgentTab
           title="Research agent"
           placeholder="e.g. What's going on with NVDA this week?"
-          emptyHint="No memos yet — run a research query above."
+          emptyHint="No memos yet: run a research query above."
           list={api.memos}
           read={api.memo}
           run={api.research}
@@ -107,7 +107,7 @@ export default function App() {
         <AgentTab
           title="Portfolio agent"
           placeholder="e.g. Rebalance me to max Sharpe, long-only, cap any name at 25%."
-          emptyHint="No proposals yet — ask for a rebalance above."
+          emptyHint="No proposals yet: ask for a rebalance above."
           list={api.proposals}
           read={api.proposal}
           run={api.rebalance}

@@ -24,4 +24,4 @@ export const COL_AXIS = "#c9b78f";
 export const colorOf = (model: string): string => MODEL_COLOR[model] ?? "#b39ddb";
 
 export const fmtVol = (x: number | null | undefined, digits = 1): string =>
-  x == null ? "—" : `${x.toFixed(digits)}%`;
+  x == null ? "-" : `${x.toFixed(digits)}%`;

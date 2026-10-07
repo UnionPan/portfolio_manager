@@ -78,7 +78,7 @@ function RecentTable({ points, champion, horizon }: { points: VolPoint[]; champi
               <td className="muted">{fmtVol(e.value)}</td>
               <td>{real == null ? <span className="muted">pending</span> : fmtVol(real)}</td>
               <td className={err == null ? "muted" : Math.abs(err) > 0.3 ? "neg" : ""}>
-                {err == null ? "—" : `${err > 0 ? "+" : "−"}${Math.abs(err * 100).toFixed(0)}%`}
+                {err == null ? "-" : `${err > 0 ? "+" : "−"}${Math.abs(err * 100).toFixed(0)}%`}
               </td>
               <td className="muted">{fmtVol(p.realized_1d)}</td>
             </tr>
