@@ -179,7 +179,7 @@ def run_score(engine: Engine, *, out: str = settings.RISK_SCORES_URI, horizons: 
         mlflow.set_tag("miscalibrated", ",".join(f"h{h}:{verdict(c)}" for h, c in flagged.items()) or "none")
     for h, by_type in checks.items():
         if (c := by_type.get(WATCH)) is not None:
-            log.info("h%d: %d sessions, %s books realized/reported variance %.2f (90%% %.2f..%.2f, model alone %.2f): %s",
+            log.info("h%d: %d sessions of %r reference books: realized/reported variance %.2f (90%% %.2f..%.2f, model alone %.2f): %s",
                      h, c.sessions, WATCH, c.bias, c.lo, c.hi, c.bias_model, verdict(c))
     for c in flagged.values():
         _alert(c)
