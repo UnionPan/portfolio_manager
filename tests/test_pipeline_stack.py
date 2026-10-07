@@ -90,18 +90,19 @@ def test_schedules_run_in_new_york_time(template: Template) -> None:
     schedules = template.find_resources("AWS::Scheduler::Schedule")
     by_name = {s["Properties"]["Name"]: s["Properties"] for s in schedules.values()}
     assert set(by_name) == {"pm-token-keeper", "pm-collect-quotes", "pm-end-of-day",
-                            "pm-daily-history", "pm-macro", "pm-cost-tag"}
+                            "pm-daily-history", "pm-dividends", "pm-macro", "pm-cost-tag"}
     for props in by_name.values():
         assert props["ScheduleExpressionTimezone"] == "America/New_York"
     assert by_name["pm-collect-quotes"]["ScheduleExpression"] == "cron(0/5 9-16 ? * MON-FRI *)"
     assert by_name["pm-end-of-day"]["ScheduleExpression"] == "cron(30 16 ? * MON-FRI *)"
     # daily bars are published after the evening: collect them the next morning
     assert by_name["pm-daily-history"]["ScheduleExpression"] == "cron(0 7 ? * TUE-SAT *)"
+    assert by_name["pm-dividends"]["ScheduleExpression"] == "cron(30 6 ? * TUE-SAT *)"
 
 
 def test_lambdas_are_arm64_python313(template: Template) -> None:
     fns = template.find_resources("AWS::Lambda::Function")
-    assert len(fns) == 5
+    assert len(fns) == 6
     for fn in fns.values():
         assert fn["Properties"]["Runtime"] == "python3.13"
         assert fn["Properties"]["Architectures"] == ["arm64"]
@@ -120,13 +121,13 @@ def test_only_token_keeper_can_write_the_session(template: Template) -> None:
 def test_every_job_has_a_failure_alarm(template: Template) -> None:
     fns = template.find_resources("AWS::Lambda::Function")
     alarms = template.find_resources("AWS::CloudWatch::Alarm")
-    assert len(alarms) == len(fns) == 5
+    assert len(alarms) == len(fns) == 6
 
 
 def test_glue_tables(template: Template) -> None:
     tables = {t["Properties"]["TableInput"]["Name"]: t["Properties"]["TableInput"]
               for t in template.find_resources("AWS::Glue::Table").values()}
-    assert set(tables) == {"bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe"}
+    assert set(tables) == {"bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe", "dividends"}
     partitioned = {n for n, t in tables.items() if t.get("PartitionKeys")}
     assert partitioned == {"bars_1m", "quotes", "earnings"}
 

@@ -6,6 +6,7 @@
     bq.backtest()                        # latest walk-forward predictions (pm_ml.backtest)
     bq.forecast_scores()                 # live scores of published forecasts (pm_ml.forecast_scores)
     bq.earnings_events()                 # every known earnings report (symbol, date, am/pm)
+    bq.dividends()                       # cash dividends (symbol, ex_date, amount)
 
 pm_lake mirrors the AWS lake daily; pm_ml holds what the ML jobs publish
 (pipeline/vol_pipeline). Credentials are Application Default Credentials: on
@@ -138,3 +139,10 @@ def earnings_events() -> pd.DataFrame:
     df = query(f"SELECT DISTINCT symbol, report_date, timing FROM `{{project}}.{LAKE}.earnings` "
                "WHERE report_date IS NOT NULL")
     return _dates(df, "report_date").sort_values(["symbol", "report_date"]).reset_index(drop=True)
+
+
+def dividends() -> pd.DataFrame:
+    """Cash dividends: symbol, ex_date, amount per share on today's share basis (like bars_1d)."""
+    df = _empty_if_no_files(f"SELECT symbol, ex_date, amount FROM `{{project}}.{LAKE}.dividends`",
+                            ["symbol", "ex_date", "amount"])
+    return _dates(df, "ex_date").sort_values(["symbol", "ex_date"]).reset_index(drop=True)

@@ -44,7 +44,7 @@ SDK_PANDAS_LAYER = "/aws/service/aws-sdk-pandas/3.17.1/py3.13/arm64/layer-arn"
 PARTITIONS_FROM = "2016-01-01"   # earliest `dt` Athena will consider (room for backfills)
 MONTHLY_BUDGET_USD = 10
 # Tables copied to the GCP mirror (everything except Athena's scratch results)
-MIRRORED_TABLES = ("bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe")
+MIRRORED_TABLES = ("bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe", "dividends")
 
 # (name, type) per table; `dt` partitions are added by projection.
 BARS_COLUMNS = [
@@ -71,6 +71,10 @@ EARNINGS_COLUMNS = [
     ("symbol", "string"), ("fiscal_year", "int"), ("fiscal_quarter", "int"),
     ("report_date", "date"), ("timing", "string"), ("verified", "boolean"),
     ("eps_estimate", "double"), ("eps_actual", "double"), ("source", "string"),
+    ("ingested_at", "timestamp"),
+]
+DIVIDENDS_COLUMNS = [
+    ("symbol", "string"), ("ex_date", "date"), ("amount", "double"), ("source", "string"),
     ("ingested_at", "timestamp"),
 ]
 UNIVERSE_COLUMNS = [
@@ -163,6 +167,10 @@ class DataPipelineStack(Stack):
             "daily-history", "daily_history", memory=1024, timeout=Duration.minutes(10),
             retries=1, max_age=Duration.hours(2),
             description="Official daily bars since 2016 (rewritten nightly) and earnings dates")
+        dividends = function(
+            "dividends", "dividends", memory=512, timeout=Duration.minutes(5),
+            retries=1, max_age=Duration.hours(2),
+            description="Cash dividends since 2016 from Yahoo Finance (for total returns)")
         macro = function(
             # 1 GB: NFCI/STLFSI4 carry ~400k/250k vintage rows. No whole-job retry:
             # each FRED request is retried inside the job instead.
@@ -171,7 +179,7 @@ class DataPipelineStack(Stack):
             description="FRED series with all vintages")
 
         bucket.grant_read(token_keeper)
-        for fn in (quotes, end_of_day, daily_history, macro):
+        for fn in (quotes, end_of_day, daily_history, dividends, macro):
             bucket.grant_read_write(fn)
         for fn in (token_keeper, quotes, end_of_day, daily_history):
             fn.add_to_role_policy(read_token)
@@ -201,6 +209,10 @@ class DataPipelineStack(Stack):
                            # next morning: a day's daily bar is published after 17:00 ET
                            schedule=cron(minute="0", hour="7", week_day="TUE-SAT"),
                            target=invoke(daily_history, Duration.hours(2)))
+        scheduler.Schedule(self, "DividendsSchedule", schedule_name="pm-dividends",
+                           # before the 07:00 daily bars and the 12:30 UTC mirror to GCP
+                           schedule=cron(minute="30", hour="6", week_day="TUE-SAT"),
+                           target=invoke(dividends, Duration.hours(2)))
         scheduler.Schedule(self, "MacroSchedule", schedule_name="pm-macro",
                            schedule=cron(minute="0", hour="18", week_day="MON-FRI"),
                            target=invoke(macro, Duration.hours(2)))
@@ -225,6 +237,7 @@ class DataPipelineStack(Stack):
             (quotes, 3, "quote collector failed 3+ times in an hour"),
             (end_of_day, 1, "end-of-day bars job failed"),
             (daily_history, 1, "daily bars / earnings job failed"),
+            (dividends, 1, "dividends job failed (Yahoo refusing requests?)"),
             (macro, 1, "macro (FRED) job failed"),
         ):
             alarm = cw.Alarm(
@@ -316,6 +329,8 @@ class DataPipelineStack(Stack):
               description="Earnings dates and EPS as known on each snapshot date (dt)")
         table("universe", UNIVERSE_COLUMNS, partitioned=False,
               description="The collection universe (latest snapshot)")
+        table("dividends", DIVIDENDS_COLUMNS, partitioned=False,
+              description="Cash dividends since 2016 (ex-date, amount on today's share basis)")
 
         workgroup = athena.CfnWorkGroup(
             self, "Workgroup", name="pm", state="ENABLED", recursive_delete_option=True,

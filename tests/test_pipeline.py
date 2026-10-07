@@ -720,3 +720,76 @@ def test_macro_writes_series_and_reports_failures(pipeline, monkeypatch: pytest.
     with pytest.raises(RuntimeError, match="BAD"):
         handlers.macro({"series": ["DGS10", "BAD"]})
     assert "macro_daily/DGS10.parquet" in pipeline["deps"].lake.keys("macro_daily/")
+
+
+# ---------------------------------------------------------------------- #
+# dividends (Yahoo chart API)
+# ---------------------------------------------------------------------- #
+
+
+def _yahoo(divs: list[tuple[str, float]]) -> bytes:
+    """A chart response: ex-dates at 09:30 New York time, as Yahoo stamps them."""
+    from zoneinfo import ZoneInfo
+
+    et = ZoneInfo("America/New_York")
+    events = {}
+    for day, amount in divs:
+        ts = int(datetime.fromisoformat(f"{day}T09:30").replace(tzinfo=et).timestamp())
+        events[str(ts)] = {"amount": amount, "date": ts}
+    return json.dumps({"chart": {"result": [{"meta": {}, "events": {"dividends": events}}],
+                                 "error": None}}).encode()
+
+
+def test_dividends_fetch_parses_ex_dates_and_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pm_pipeline import dividends as divs
+
+    calls = []
+
+    def transport(method, url, headers, body):
+        calls.append(url)
+        if len(calls) == 1:
+            return 429, {}, b"slow down"
+        return 200, {}, _yahoo([("2024-02-09", 0.95), ("2015-11-10", 0.73)])
+
+    monkeypatch.setattr(divs, "_sleep", lambda s: None)
+    now = datetime(2026, 10, 6, 12, tzinfo=UTC)
+    rows = divs.fetch_dividends("BRK.B", date(2016, 1, 1), date(2026, 10, 6), now, transport=transport)
+    assert "/chart/BRK-B?" in calls[0] and len(calls) == 2           # dash for share classes; one retry
+    assert rows == [{"symbol": "BRK.B", "ex_date": date(2024, 2, 9), "amount": 0.95,
+                     "source": "yahoo", "ingested_at": now}]          # 2015 is outside the window
+    with pytest.raises(divs.DividendsError, match="404"):
+        divs.fetch_dividends("ZZZZ", date(2016, 1, 1), date(2026, 10, 6), now,
+                             transport=lambda *a: (404, {}, b"not found"))
+
+
+def test_dividends_handler_writes_and_carries_over_failures(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pm_pipeline import dividends as divs
+
+    monkeypatch.setattr(divs, "_sleep", lambda s: None)
+    state = {"fail": set()}
+
+    def transport(method, url, headers, body):
+        sym = url.split("/chart/")[1].split("?")[0]
+        if sym in state["fail"]:
+            return 404, {}, b"gone"
+        return 200, {}, _yahoo([("2026-03-05", 0.25)] if sym == "AAA" else [("2026-06-20", 1.8), ("2026-09-19", 1.9)])
+
+    pipeline["deps"].http = transport
+    out = handlers.dividends({})
+    assert out["rows"] == 3 and out["symbols"] == 2 and out["failed"] == {}
+    table = pipeline["deps"].lake.get(lake.DIVIDENDS_FILE)
+    assert table.schema.equals(lake.DIVIDENDS_SCHEMA)
+
+    # one symbol failing (of a larger list) keeps its previous rows
+    state["fail"] = {"SPY"}
+    many = ["AAA", "SPY"] + [f"X{i}" for i in range(18)]
+    out = handlers.dividends({"symbols": many})
+    assert out["carried_over"] == 2 and "SPY" in out["failed"]
+    rows = pipeline["deps"].lake.get(lake.DIVIDENDS_FILE).to_pylist()
+    assert sorted(r["ex_date"] for r in rows if r["symbol"] == "SPY") == [date(2026, 6, 20), date(2026, 9, 19)]
+
+    # a systematic block writes nothing and fails loudly
+    state["fail"] = {"AAA", "SPY"}
+    with pytest.raises(RuntimeError, match="kept the previous table"):
+        handlers.dividends({})
+    assert pipeline["deps"].lake.get(lake.DIVIDENDS_FILE).num_rows == len(rows)

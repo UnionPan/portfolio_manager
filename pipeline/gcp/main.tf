@@ -18,6 +18,7 @@ locals {
     bars_1d     = { partitioned = false, description = "Official daily bars since 2016: closing-auction close, consolidated volume, split-adjusted" }
     macro_daily = { partitioned = false, description = "FRED observations with every vintage (realtime_start/realtime_end)" }
     universe    = { partitioned = false, description = "The collection universe (latest snapshot)" }
+    dividends   = { partitioned = false, description = "Cash dividends since 2016: ex-date and amount on today's share basis (Yahoo Finance)" }
   }
 
   start = [for p in split("-", var.sync_start_date) : tonumber(p)]

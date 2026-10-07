@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT))
 GCP_PROJECT = "portfolio-manager-lake"
 GCS_BUCKET = f"{GCP_PROJECT}-mirror"
 BQ_DATASET = "pm_lake"
-TABLES = ("bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe")
+TABLES = ("bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe", "dividends")
 
 # One fingerprint query per table, valid in both Athena (Trino) and BigQuery SQL.
 FINGERPRINTS = {
@@ -41,6 +41,8 @@ FINGERPRINTS = {
                 "max(report_date) AS last_report FROM {t}",
     "macro_daily": "SELECT count(*) AS n_rows, count(DISTINCT series_id) AS series, max(date) AS last_obs FROM {t}",
     "universe": "SELECT count(*) AS n_rows, count(DISTINCT sector) AS sectors FROM {t}",
+    "dividends": "SELECT count(*) AS n_rows, count(DISTINCT symbol) AS symbols, max(ex_date) AS last_ex, "
+                 "sum(amount) AS amount FROM {t}",
 }
 
 

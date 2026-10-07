@@ -32,6 +32,8 @@ EARNINGS = "earnings"
 DAILY_FILE = "bars_1d/bars_1d.parquet"
 MACRO = "macro_daily"
 UNIVERSE = "universe"
+DIVIDENDS = "dividends"
+DIVIDENDS_FILE = "dividends/dividends.parquet"
 QUOTES_DAILY_FILE = "quotes.parquet"
 
 TS = pa.timestamp("ms", tz="UTC")
@@ -111,8 +113,17 @@ UNIVERSE_SCHEMA = pa.schema([
     ("snapshot_date", pa.date32()),
 ])
 
+DIVIDENDS_SCHEMA = pa.schema([
+    ("symbol", pa.string()),
+    ("ex_date", pa.date32()),        # first session the stock trades without the dividend
+    ("amount", pa.float64()),        # cash per share, on today's share basis (like bars_1d)
+    ("source", pa.string()),
+    ("ingested_at", TS),
+])
+
 SCHEMAS = {BARS: BARS_SCHEMA, QUOTES: QUOTES_SCHEMA, DAILY: DAILY_SCHEMA,
-           EARNINGS: EARNINGS_SCHEMA, MACRO: MACRO_SCHEMA, UNIVERSE: UNIVERSE_SCHEMA}
+           EARNINGS: EARNINGS_SCHEMA, MACRO: MACRO_SCHEMA, UNIVERSE: UNIVERSE_SCHEMA,
+           DIVIDENDS: DIVIDENDS_SCHEMA}
 
 
 def partition_prefix(table: str, day: date) -> str:

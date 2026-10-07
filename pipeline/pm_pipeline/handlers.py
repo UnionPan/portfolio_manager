@@ -31,8 +31,16 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from pm_pipeline import collectors, fred, lake
+from pm_pipeline import dividends as divs
 from pm_pipeline.market import is_regular_session, now_et, parse_ts, weekdays_back
-from pm_pipeline.robinhood import McpClient, RobinhoodAuthError, TokenStore, refresh
+from pm_pipeline.robinhood import (
+    McpClient,
+    RobinhoodAuthError,
+    TokenStore,
+    Transport,
+    refresh,
+    urllib_transport,
+)
 from pm_pipeline.universe import Instrument, index_symbols, load_universe, tradable_symbols
 
 log = logging.getLogger()
@@ -61,6 +69,7 @@ class Deps:
     clock: Callable[[], datetime]
     refresh_below_s: float
     refresh_fn: Callable = refresh
+    http: Transport = urllib_transport   # plain HTTP (Yahoo dividends)
 
 
 @lru_cache(maxsize=1)
@@ -370,6 +379,49 @@ def daily_history(event: dict | None, context: Any = None) -> dict[str, Any]:
         raise DailyBarsNotPublishedError(
             f"daily bar for {session} not published yet (latest is {latest}); "
             "the rest was saved. Re-run pm-daily-history later.")
+    return result
+
+
+# ---------------------------------------------------------------------- #
+# dividends
+# ---------------------------------------------------------------------- #
+
+DIVIDEND_PAUSE_S = 0.25        # between symbols: ~180 requests a run, politely spaced
+MAX_DIVIDEND_FAILURES = 0.1    # above this share of symbols failing, Yahoo is refusing us
+
+
+def dividends(event: dict | None, context: Any = None) -> dict[str, Any]:
+    """Rewrite the dividends table (every ex-date since 2016 for stocks and ETFs).
+
+    A symbol whose request fails keeps its rows from the previous table, so a
+    transient error never erases history. If more than 10% of symbols fail,
+    nothing is written and the job fails (the alarm fires)."""
+    d = deps_factory()
+    now = d.clock()
+    today = now_et(now).date()
+    symbols = (event or {}).get("symbols") or tradable_symbols(d.universe)
+    rows, failed = [], {}
+    for sym in symbols:
+        try:
+            rows += divs.fetch_dividends(sym, DAILY_FROM, today, now, transport=d.http)
+        except Exception as e:  # keep going; decide at the end
+            failed[sym] = str(e)[:160]
+        divs._sleep(DIVIDEND_PAUSE_S)
+    if len(failed) > MAX_DIVIDEND_FAILURES * len(symbols):
+        raise RuntimeError(f"dividends: {len(failed)} of {len(symbols)} symbols failed, kept the "
+                           f"previous table; e.g. {dict(list(failed.items())[:3])}")
+    table = lake.to_table(rows, lake.DIVIDENDS_SCHEMA)
+    carried = 0
+    if d.lake.exists(lake.DIVIDENDS_FILE):
+        prev = lake.conform(d.lake.get(lake.DIVIDENDS_FILE), lake.DIVIDENDS_SCHEMA)
+        keep = prev.filter(pc.is_in(prev["symbol"], pa.array(sorted(failed), pa.string())))
+        carried = keep.num_rows
+        table = pa.concat_tables([table, keep])
+    size = d.lake.put(lake.DIVIDENDS_FILE, table)
+    result = {"rows": table.num_rows, "bytes": size, "symbols": len(symbols),
+              "with_dividends": len(set(table.column("symbol").to_pylist())),
+              "failed": failed, "carried_over": carried}
+    log.info("dividends %s", result)
     return result
 
 

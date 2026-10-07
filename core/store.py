@@ -46,7 +46,7 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 STACK_NAME = "PortfolioManagerData"
 PARTITIONED = ("bars_1m", "quotes", "earnings")
-TABLES = ("bars_1m", "bars_1d", "quotes", "earnings", "macro_daily", "universe")
+TABLES = ("bars_1m", "bars_1d", "quotes", "earnings", "macro_daily", "universe", "dividends")
 ATHENA_USD_PER_TB = 5.0
 
 
@@ -396,6 +396,14 @@ def macro(series: Iterable[str] | str | None = None, *, as_of: Any = None,
     wide.index = pd.to_datetime(wide.index)
     wide.columns.name = None
     return wide.sort_index()
+
+
+def dividends(symbols: Iterable[str] | str | None = None, start: Any = None, end: Any = None,
+              *, con: Any = None) -> pd.DataFrame:
+    """Cash dividends (symbol, ex_date, amount per share on today's share basis)."""
+    con = con or duck()
+    return _query(con, "dividends",
+                  f"SELECT * FROM dividends {_where(symbols, start, end, 'ex_date')} ORDER BY symbol, ex_date")
 
 
 def universe(*, con: Any = None) -> pd.DataFrame:
