@@ -83,6 +83,31 @@ Series are listed in `pipeline/pm_pipeline/fred.py`.
 
 **`universe`**: the latest copy of `universe.csv`.
 
+## Versions and changes
+
+`bars_1d`, `universe` and `dividends` are rewritten in place, so their history is kept separately.
+Every write that changes one of them is also saved, never overwritten, at `snapshots/<table>/version=<UTC time>/<table>.parquet`.
+A write that changes nothing (apart from `ingested_at`, `snapshot_date` and row order) keeps no new version.
+The append-only tables (`bars_1m`, `quotes`, `earnings`) need nothing extra: a past partition never changes.
+
+Every `bars_1d` rewrite is also compared with the one it replaces (`pm_pipeline/audit.py`), and the result goes to `audit/bars_1d/<version>.json`:
+
+| Kind | Meaning | Alarm |
+|---|---|---|
+| added | new rows, normally the latest session | no |
+| adjusted | a symbol's history rescaled by one factor (a split) | no |
+| revised | changes within the newest 3 sessions (late corrections) | no |
+| restated | other changes to past bars | yes |
+| removed | rows that disappeared | yes |
+
+On an alarm the job has still saved the new table; the previous version is in `snapshots/bars_1d/` to compare or roll back to.
+Over the 12 rewrites before this existed (2026-09-27 to 10-10), every change was a new session's 181 rows.
+The bucket keeps overwritten objects for a year as a second safety net.
+`scripts/backfill_snapshots.py` turned the versions S3 still held into snapshots (18 of them, from 2026-09-26).
+
+The GCP mirror copies `snapshots/`, and BigQuery reads it as `pm_lake.<table>_versions` (filter on `version`).
+`core.bq` readers take `as_of`: a day reads the newest version written by then, an exact version reads that one.
+
 ## Costs
 
 | Item | Monthly |

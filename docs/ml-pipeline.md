@@ -201,6 +201,18 @@ model.predict(daily_bars)   # symbol, date, open, high, low, close, volume -> on
 
 Model files are read from GCS with the credentials in `.env` (`GOOGLE_APPLICATION_CREDENTIALS`).
 
+## Reproducing a run
+
+Every run carries tags `data.bars_1d`, `data.universe`, `data.dividends`, `data.quotes` and `data.earnings`: the versions of the data it read (`docs/data-pipeline.md`, Versions and changes).
+Every job takes `--data-as-of` with one of those values (or a day), and then reads exactly that data:
+
+```bash
+python -m vol_pipeline.train --data-as-of 2026-10-12T212939Z --no-register --backtest-dir ''
+```
+
+The image tag is the commit, and the run's `mlflow.source.git.commit` tag names it, so code and data together pin a result.
+Before the first snapshot existed (2026-09-26) reads fall back to the live table and say `live`.
+
 ## Changing things
 
 - **Model or job code:** change `core/volmodels.py` or `pipeline/vol_pipeline/`, run `pytest`, commit, then build an image tagged with the commit and point the jobs at it:
