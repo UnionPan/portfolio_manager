@@ -1,6 +1,8 @@
 """Optimizer tab endpoints: the portfolio engine (core/engine) on the current book.
 
     GET  /api/engine/options    model registries, horizons, sectors and the default spec
+    GET  /api/engine/book       the current book's forward risk: per name and per sector
+    GET  /api/frontier          the efficient frontier of the held names (app/backend/frontier.py)
     POST /api/engine/decide     a proposal for a spec, explained name by name
     POST /api/engine/refresh    drop the cached market data; the next call reloads
 
@@ -21,13 +23,14 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from app.backend import frontier as fr
 from core import conventions as cv
 from core.engine import Engine, LongOnly, LongShort, MarketData, PortfolioSpec, Universe, options
 from core.engine import backtest as bt
-from core.engine.optimize import InfeasibleSpecError
+from core.engine.optimize import InfeasibleSpecError, flat_covariance, risk_contributions
 
 CACHE_SECONDS = 30 * 60
 NOTE = "Proposal only: nothing is sent to a broker. Review it, then trade it yourself if you agree."
@@ -78,6 +81,20 @@ class _Loaded:
     risk_scores: pd.DataFrame       # pm_ml.risk_scores, empty if the job has not run yet
     loaded_at: dt.datetime
     monotonic: float
+    risk_free: tuple[float, dt.date] | None = None   # 3-month Treasury yield (FRED DGS3MO) and its date
+    earnings: pd.DataFrame | None = None             # symbol, report_date, timing (core.bq.earnings_events)
+
+
+def _risk_free_from_bq() -> tuple[float, dt.date] | None:
+    from core import bq
+
+    return bq.latest_macro("DGS3MO")
+
+
+def _earnings_from_bq() -> pd.DataFrame:
+    from core import bq
+
+    return bq.earnings_events()
 
 
 def _scores_from_bq() -> pd.DataFrame:
@@ -93,9 +110,14 @@ class EngineData:
 
     def __init__(self, market: Callable[[], MarketData] | None = None,
                  scores: Callable[[], pd.DataFrame] | None = None, ttl: float = CACHE_SECONDS,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 risk_free: Callable[[], tuple[float, dt.date] | None] | None = None,
+                 earnings: Callable[[], pd.DataFrame] | None = None) -> None:
         self._market = market or MarketData.from_bigquery
         self._scores = scores or _scores_from_bq
+        # the lake's T-bill yield with the real data; none with injected (test) data unless given
+        self._risk_free = risk_free or (_risk_free_from_bq if market is None else (lambda: None))
+        self._earnings = earnings or (_earnings_from_bq if market is None else pd.DataFrame)
         self._ttl = ttl
         self._clock = clock
         self._lock = threading.Lock()
@@ -110,7 +132,16 @@ class EngineData:
                     scores = self._scores()
                 except Exception:      # no live scores yet: proposals still work
                     scores = pd.DataFrame()
-                self._loaded = _Loaded(Engine(market), scores, dt.datetime.now(dt.UTC), self._clock())
+                try:
+                    risk_free = self._risk_free()
+                except Exception:      # no macro table: the frontier falls back to the engine's cash rate
+                    risk_free = None
+                try:
+                    earnings = self._earnings()
+                except Exception:      # no calendar: the risk card just doesn't list reports
+                    earnings = pd.DataFrame()
+                self._loaded = _Loaded(Engine(market), scores, dt.datetime.now(dt.UTC), self._clock(), risk_free,
+                                       earnings)
             return self._loaded
 
     def refresh(self) -> None:
@@ -216,6 +247,75 @@ def options_payload(loaded: _Loaded) -> dict[str, Any]:
     }
 
 
+BENCHMARK = "SPY"
+BETA_WINDOW = 252
+
+
+def _betas(returns: pd.DataFrame, names: list[str]) -> dict[str, float]:
+    """Each name's beta to SPY over the last year of daily total returns (pairwise complete)."""
+    if BENCHMARK not in returns:
+        return {}
+    r = returns.tail(BETA_WINDOW)
+    m = r[BENCHMARK]
+    out = {}
+    for s in names:
+        if s in r:
+            pair = pd.concat([r[s], m], axis=1).dropna()
+            if len(pair) >= 60 and pair.iloc[:, 1].var() > 0:
+                out[s] = float(pair.cov().iloc[0, 1] / pair.iloc[:, 1].var())
+    return out
+
+
+def _earnings_in_window(events: pd.DataFrame | None, names: list[str], t: pd.Timestamp, horizon: int,
+                        w: pd.Series) -> list[dict[str, Any]]:
+    """Reports that land in the next `horizon` sessions: after the close of t ('pm' on t) up to the
+    close of the last session (weekdays; holidays not excluded)."""
+    if events is None or not len(events):
+        return []
+    end = (t + pd.offsets.BDay(horizon)).normalize()
+    e = events[events["symbol"].isin(names)].copy()
+    e["report_date"] = pd.to_datetime(e["report_date"])
+    hit = e[((e["report_date"] > t) & (e["report_date"] <= end)) | ((e["report_date"] == t) & (e["timing"] == "pm"))]
+    hit = hit[~((hit["report_date"] == end) & (hit["timing"] == "pm"))]       # after the window's last close
+    return [{"symbol": r.symbol, "date": str(r.report_date.date()), "timing": r.timing, "weight": _num(w[r.symbol])}
+            for r in hit.sort_values("report_date").itertuples()]
+
+
+def book_risk(loaded: _Loaded, weights: dict[str, float], horizon: int) -> dict[str, Any]:
+    """The current book's risk over the next `horizon` sessions with the engine's default models
+    (HAR vols x QIS correlations): each name's forecast vol and share of the risk, by sector too.
+    Weights are fractions of the account; names the models can't cover are listed, not dropped."""
+    engine = loaded.engine
+    w = pd.Series({k: v for k, v in weights.items() if k != "CASH" and abs(v) > 1e-9}, dtype=float)
+    sectors = engine.market.universe.set_index("symbol")["sector"]
+    spec = PortfolioSpec(universe=Universe(held_only=True), horizon=horizon, return_model="zero")
+    inputs = engine.inputs(spec, held=set(w.index), book=w)
+    modeled = w.reindex(inputs.symbols).fillna(0.0)
+    x, cov = modeled.to_numpy(), inputs.cov
+    variance = max(float(x @ cov.to_numpy() @ x), float(x @ flat_covariance(cov).to_numpy() @ x))
+    share = risk_contributions(modeled, cov)
+    annualize = np.sqrt(cv.TRADING_DAYS / horizon)
+    names = {s: {"sector": str(sectors.get(s, "Other")), "weight": _num(w[s]),
+                 "vol_ann": _num(inputs.vol[s] * annualize) if s in inputs.vol.index else None,
+                 "risk_share": _num(share[s]) if s in share.index else None} for s in w.index}
+    by_sector: dict[str, dict[str, float]] = {}
+    for row in names.values():
+        agg = by_sector.setdefault(row["sector"], {"weight": 0.0, "gross": 0.0, "risk_share": 0.0})
+        agg["weight"] += row["weight"] or 0.0
+        agg["gross"] += abs(row["weight"] or 0.0)
+        agg["risk_share"] += row["risk_share"] or 0.0
+    betas = _betas(engine.market.total_returns.loc[: inputs.t], list(w.index))
+    for s, b in betas.items():
+        names[s]["beta"] = _num(b)
+    return {"as_of": str(inputs.t.date()), "horizon": horizon, "sigma": _num(np.sqrt(variance)),
+            "beta_adjusted_net": _num(sum(w[s] * b for s, b in betas.items())),
+            "earnings": _earnings_in_window(loaded.earnings, list(w.index), inputs.t, horizon, w),
+            "sigma_ann": _num(np.sqrt(variance) * annualize), "names": names,
+            "by_sector": {k: {kk: _num(vv) for kk, vv in v.items()} for k, v in by_sector.items()},
+            "not_modeled": {s: _num(w[s]) for s in w.index if s not in inputs.symbols},
+            "models": inputs.provenance}
+
+
 def register(app: FastAPI, data: EngineData, weights: Callable[[], dict[str, float]]) -> None:
     def book() -> dict[str, float]:
         try:
@@ -233,6 +333,36 @@ def register(app: FastAPI, data: EngineData, weights: Callable[[], dict[str, flo
         w = book()
         with data.decide_lock:
             return decision(loaded, body, w)
+
+    @app.get("/api/engine/book")
+    def engine_book(horizon: int = cv.DEFAULT_HORIZON) -> dict[str, Any]:
+        if horizon not in cv.HORIZONS:
+            raise HTTPException(status_code=422, detail=f"horizon must be one of {list(cv.HORIZONS)}")
+        loaded = _loaded_or_503(data)
+        w = book()
+        with data.decide_lock:
+            return book_risk(loaded, w, horizon)
+
+    @app.get("/api/frontier")
+    def frontier_endpoint(returns: fr.Returns = "momentum", risk: fr.Risk = "forecast",
+                          lookback: int = Query(252, ge=21, le=2520), max_weight: float = Query(1.0, gt=0, le=1),
+                          rf: float | None = Query(None, ge=-0.05, le=0.25),
+                          borrow: float | None = Query(None, ge=0, le=0.5),
+                          points: int = Query(25, ge=5, le=60)) -> dict[str, Any]:
+        loaded = _loaded_or_503(data)
+        w = book()
+        if rf is None:
+            rf, rf_source = ((loaded.risk_free[0] / 100, f"3-month T-bill (FRED DGS3MO), {loaded.risk_free[1]}")
+                             if loaded.risk_free else (PortfolioSpec().cash_rate, "the engine's default cash rate"))
+        else:
+            rf_source = "set by you"
+        try:
+            with data.decide_lock:
+                out = fr.frontier(loaded.engine, w, returns=returns, risk=risk, lookback=lookback,
+                                  max_weight=max_weight, rf=rf, borrow=borrow, n_points=points)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {**out, "rf_source": rf_source}
 
     @app.post("/api/engine/refresh")
     def engine_refresh() -> dict[str, Any]:

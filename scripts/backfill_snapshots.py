@@ -23,7 +23,7 @@ import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pipeline"))
 
-from pm_pipeline import lake  # noqa: E402
+from pm_pipeline import lake
 
 LIVE_KEYS = {lake.DAILY: lake.DAILY_FILE, lake.UNIVERSE: f"{lake.UNIVERSE}/universe.parquet",
              lake.DIVIDENDS: lake.DIVIDENDS_FILE}

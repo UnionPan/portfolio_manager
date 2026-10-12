@@ -2,6 +2,7 @@
 // None of these numbers come from a real portfolio.
 import type {
   AgentResult,
+  BookRisk,
   FileContent,
   FileMeta,
   Frontier,
@@ -9,6 +10,35 @@ import type {
   PositionsSync,
   RiskSummary,
 } from "../types";
+
+const DEMO_SECTORS: Record<string, string> = {
+  AAPL: "Mega-cap Tech", MSFT: "Mega-cap Tech", GOOGL: "Mega-cap Tech", AMZN: "Mega-cap Tech",
+  NVDA: "Semiconductors", JPM: "Financials", XOM: "Energy",
+};
+const DEMO_VOL: Record<string, number> = { AAPL: 0.27, MSFT: 0.24, NVDA: 0.48, JPM: 0.22, AMZN: 0.31, GOOGL: 0.28, XOM: 0.25 };
+const DEMO_RISK: Record<string, number> = { AAPL: 0.17, MSFT: 0.13, NVDA: 0.29, JPM: 0.09, AMZN: 0.13, GOOGL: 0.11, XOM: 0.08 };
+const DEMO_W: Record<string, number> = { AAPL: 0.182, MSFT: 0.164, NVDA: 0.148, JPM: 0.121, AMZN: 0.117, GOOGL: 0.109, XOM: 0.109 };
+
+export const demoBookRisk: BookRisk = {
+  as_of: "2026-07-02",
+  horizon: 3,
+  sigma: 0.018,
+  sigma_ann: 0.165,
+  names: Object.fromEntries(Object.keys(DEMO_W).map((s) => [s, {
+    sector: DEMO_SECTORS[s], weight: DEMO_W[s], vol_ann: DEMO_VOL[s], risk_share: DEMO_RISK[s],
+  }])),
+  by_sector: Object.values(DEMO_SECTORS).reduce<BookRisk["by_sector"]>((acc, sector) => {
+    if (acc[sector]) return acc;
+    const members = Object.keys(DEMO_W).filter((s) => DEMO_SECTORS[s] === sector);
+    const weight = members.reduce((a, s) => a + DEMO_W[s], 0);
+    acc[sector] = { weight, gross: weight, risk_share: members.reduce((a, s) => a + DEMO_RISK[s], 0) };
+    return acc;
+  }, {}),
+  not_modeled: {},
+  beta_adjusted_net: 1.08,
+  earnings: [{ symbol: "JPM", date: "2026-07-14", timing: "am", weight: 0.121 }],
+  models: { vol: "HAR, sector-shrunk", corr: "QIS" },
+};
 
 export const demoPositionsSync: PositionsSync = {
   auto: false,
@@ -44,6 +74,9 @@ export const demoHoldings: Holdings = {
     GOOGL: 2310.85,
     XOM: -860.2,
   },
+  day_change: { AAPL: 412.3, MSFT: -96.4, NVDA: 1180.2, JPM: 88.1, AMZN: -310.7, GOOGL: 145.9, XOM: -52.6 },
+  day_pnl: 1366.8,
+  prices_date: "2026-07-02",
   missing_prices: [],
 };
 
@@ -61,34 +94,27 @@ export const demoRisk: RiskSummary = {
 };
 
 const frontierCurve = [
-  { vol: 11.0, ret: 6.5 },
-  { vol: 11.6, ret: 8.4 },
-  { vol: 12.5, ret: 10.2 },
-  { vol: 13.7, ret: 12.0 },
-  { vol: 15.1, ret: 13.8 },
-  { vol: 16.6, ret: 15.6 },
-  { vol: 18.2, ret: 17.5 },
-  { vol: 19.9, ret: 19.0 },
-  { vol: 21.6, ret: 20.6 },
-  { vol: 23.3, ret: 22.0 },
-  { vol: 24.9, ret: 23.2 },
-  { vol: 26.5, ret: 24.3 },
+  [0.110, 0.065], [0.116, 0.084], [0.125, 0.102], [0.137, 0.120], [0.151, 0.138], [0.166, 0.156],
+  [0.182, 0.175], [0.199, 0.190], [0.216, 0.206], [0.233, 0.220], [0.249, 0.232], [0.265, 0.243],
 ];
 
 export const demoFrontier: Frontier = {
-  lookback_days: 365,
-  n_points: frontierCurve.length,
-  frontier: frontierCurve.map((p) => ({
-    achieved_return_pct: p.ret,
-    achieved_vol_pct: p.vol,
-    sharpe: Number((p.ret / p.vol).toFixed(2)),
-    weights: {},
-  })),
-  markers: {
-    max_sharpe: { return_pct: 17.5, vol_pct: 18.2, sharpe: 0.96, weights: {} },
-    min_variance: { return_pct: 6.5, vol_pct: 11.0, sharpe: 0.59, weights: {} },
-  },
-  current: { return_pct: 21.4, vol_pct: 18.9 },
+  as_of: "2026-07-02",
+  horizon: 21,
+  returns: "momentum",
+  risk: "forecast",
+  rf: 0.042,
+  rf_source: "3-month T-bill (FRED DGS3MO), 2026-07-01",
+  borrow: 0.042,
+  max_weight: 1,
+  frontier: frontierCurve.map(([vol, ret]) => ({ vol, ret })),
+  min_variance: { vol: 0.11, ret: 0.065 },
+  max_sharpe: { vol: 0.182, ret: 0.175, sharpe: 0.73 },
+  cml: { sharpe: 0.73, lend: [[0, 0.042], [0.182, 0.175]], borrow: [[0.182, 0.175], [0.305, 0.265]] },
+  account: { vol: 0.189, ret: 0.151, leverage: 0.95, sharpe: 0.58 },
+  mix: { vol: 0.199, ret: 0.159 },
+  not_modeled: {},
+  models: { vol: "HAR, sector-shrunk", corr: "QIS", returns: "12-1 momentum" },
 };
 
 const DEMO_MEMO_NAME = "2026-07-02-nvda-earnings-runup.md";

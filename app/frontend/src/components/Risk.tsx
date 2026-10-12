@@ -1,47 +1,87 @@
-import { api } from "../api";
-import type { RiskSummary } from "../types";
-import { useAsync } from "../useAsync";
-import { num, pct } from "./format";
+import type { BookRisk } from "../types";
+import { usd } from "./format";
 
-const METRICS: { key: keyof RiskSummary; label: string; title: string; format: (x: number | null) => string }[] = [
-  { key: "annualized_return_pct", label: "Return / yr", title: "Annualized return", format: (x) => pct(x) },
-  { key: "annualized_vol_pct", label: "Vol / yr", title: "Annualized volatility", format: (x) => pct(x) },
-  { key: "sharpe", label: "Sharpe", title: "Annualized return over volatility (no risk-free rate)", format: (x) => num(x) },
-  { key: "sortino", label: "Sortino", title: "Annualized return over downside volatility", format: (x) => num(x) },
-  { key: "max_drawdown_pct", label: "Max DD", title: "Max drawdown: the largest fall from a peak", format: (x) => pct(x) },
-  { key: "beta_to_spy", label: "Beta SPY", title: "Beta to SPY: sensitivity to the S&P 500", format: (x) => num(x) },
-  { key: "var_95_pct", label: "VaR 1d", title: "95% value at risk: the daily loss exceeded on 5% of days", format: (x) => pct(x, 2) },
-  { key: "cvar_95_pct", label: "CVaR 1d", title: "95% expected shortfall: the average loss on the 5% worst days", format: (x) => pct(x, 2) },
-];
+const HORIZONS = [1, 3, 5, 10, 21];
+const BAD_CASE_Z = 1.645;   // a 1-in-20 move for a normal distribution
 
-/** What today's weights would have done over the past year (a replay, not the account's history). */
-export default function Risk() {
-  const { data, loading, error } = useAsync(() => api.risk(365), []);
+const pct = (x: number, digits = 1) => `${x < 0 ? "−" : ""}${Math.abs(x * 100).toFixed(digits)}%`;
 
-  if (loading) return <div className="panel"><div className="spinner">Computing risk metrics…</div></div>;
-  if (error) return <div className="panel"><h2>Risk</h2><div className="error">{error}</div></div>;
-  if (!data) return null;
-  if (data.error) return <div className="panel"><h2>Risk</h2><div className="error">{data.error}</div></div>;
+const day = (iso: string) => new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+function timing(t: string | null): string {
+  return t === "am" ? "before the open" : t === "pm" ? "after the close" : "time unconfirmed";
+}
+
+/** The book's risk over the next few sessions, from the engine's forecasts (HAR vols x QIS correlations). */
+export default function Risk({ data, error, loading, value, horizon, onHorizon }: {
+  data: BookRisk | null; error: string | null; loading: boolean; value: number | null;
+  horizon: number; onHorizon: (h: number) => void;
+}) {
+  const head = (
+    <div className="ov-risk-head">
+      <h2>Risk · next {horizon} {horizon === 1 ? "session" : "sessions"}</h2>
+      <div className="chips">
+        {HORIZONS.map((h) => (
+          <button key={h} className={`chip range ${h === horizon ? "on" : ""}`} onClick={() => onHorizon(h)}>{h}d</button>
+        ))}
+      </div>
+    </div>
+  );
+  if (error) return <div className="panel ov-risk">{head}<div className="error">{error}</div></div>;
+  if (!data || value == null || data.sigma == null)
+    return <div className="panel ov-risk">{head}<div className="spinner">{loading ? "Forecasting the book's risk…" : "-"}</div></div>;
+
+  const sigma = data.sigma;
+  const drivers = Object.entries(data.names)
+    .filter(([, n]) => n.risk_share != null)
+    .sort((a, b) => (b[1].risk_share ?? 0) - (a[1].risk_share ?? 0))
+    .slice(0, 5);
+  const top = Math.max(...drivers.map(([, n]) => Math.abs(n.risk_share ?? 0)), 0.01);
+  const sectors = Object.entries(data.by_sector).sort((a, b) => b[1].risk_share - a[1].risk_share).slice(0, 4);
+  const beta = data.beta_adjusted_net;
+  const missing = Object.keys(data.not_modeled);
 
   return (
-    <div className="panel ov-risk">
-      <h2>Risk · today's book over the past year</h2>
-      <div className="ov-risk-grid">
-        {METRICS.map((m) => {
-          const x = data[m.key] as number | null;
-          const tone = m.key === "max_drawdown_pct" || m.key.startsWith("var") || m.key.startsWith("cvar") ? "neg"
-            : m.key === "annualized_return_pct" && x != null ? (x >= 0 ? "pos" : "neg") : "";
-          return (
-            <div className="ov-stat" key={m.key} title={m.title}>
-              <div className="label">{m.label}</div>
-              <div className={`value ${tone}`}>{m.format(x)}</div>
-            </div>
-          );
-        })}
-      </div>
+    <div className={`panel ov-risk ${loading ? "fr-busy" : ""}`}>
+      {head}
+      <dl className="ov-risk-moves">
+        <div title="One standard deviation of the account's forecast return: about two windows in three stay inside it">
+          <dt>Typical move</dt><dd>±{usd(sigma * value)} <span>±{pct(sigma)}</span></dd>
+        </div>
+        <div title="A 1-in-20 loss if returns were normal; fat tails make the real one worse">
+          <dt>Bad case (1 in 20)</dt><dd className="neg">{usd(-BAD_CASE_Z * sigma * value)} <span>{pct(-BAD_CASE_Z * sigma)}</span></dd>
+        </div>
+        <div title="Positions weighted by their beta to SPY (1 year of daily returns): the S&P 500 exposure this book behaves like">
+          <dt>Market exposure</dt>
+          <dd>{beta == null ? "-" : <>{usd(beta * value)} <span>{beta.toFixed(2)}x the account</span></>}</dd>
+        </div>
+      </dl>
+
+      <table className="ov-risk-drivers">
+        <thead>
+          <tr><th colSpan={2}>Driving the risk</th><th>risk</th><th>held</th></tr>
+        </thead>
+        <tbody>
+          {drivers.map(([s, n]) => (
+            <tr key={s}>
+              <td>{s}</td>
+              <td className="ov-bar-col"><span className="ov-bar-track"><span className="ov-bar" style={{ width: `${(Math.abs(n.risk_share ?? 0) / top) * 100}%` }} /></span></td>
+              <td>{pct(n.risk_share ?? 0, 0)}</td>
+              <td className="muted">{pct(n.weight, 0)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="ov-risk-line"><span className="k">By sector</span>{sectors.map(([s, v]) => `${s} ${pct(v.risk_share, 0)}`).join(" · ")}</p>
+      <p className="ov-risk-line">
+        <span className="k">Earnings</span>
+        {data.earnings.length === 0 ? "none of your names report in this window"
+          : data.earnings.map((e) => `${e.symbol} ${day(e.date)}, ${timing(e.timing)}`).join(" · ")}
+      </p>
       <p className="chart-note">
-        Today's weights replayed over the last {data.n_obs} sessions: what this book would have done, not the account's
-        actual P&amp;L. The Optimizer tab has the forward-looking risk.
+        The {horizon} {horizon === 1 ? "session" : "sessions"} after the close of {day(data.as_of)}, the newest bar in the data.
+        Forecast volatilities (HAR) and correlations (QIS); "risk" is each name's share of the book's variance, "held" its share of the account.
+        {missing.length > 0 && ` Not modeled (under 3 months of history): ${missing.join(", ")}.`}
       </p>
     </div>
   );

@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import { api } from "../api";
 import { useAsync } from "../useAsync";
 import Account from "./Account";
@@ -10,6 +12,8 @@ export default function Overview({ version, onSynced }: { version: number; onSyn
   // `version` changes after a sync from Robinhood: every card reloads from the new positions.csv
   const holdings = useAsync(() => api.holdings(), [version]);
   const sync = useAsync(() => api.positionsSync(), [version]);
+  const [horizon, setHorizon] = useState(3);
+  const risk = useAsync(() => api.bookRisk(horizon), [version, horizon]);
   return (
     <div className="panel-grid">
       <div><Frontier key={version} /></div>
@@ -19,9 +23,12 @@ export default function Overview({ version, onSynced }: { version: number; onSyn
         {holdings.data && (
           <Account data={holdings.data} sync={sync.data} onSynced={onSynced} />
         )}
-        <Risk key={version} />
+        <Risk data={risk.data} error={risk.error} loading={risk.loading} value={holdings.data?.market_value ?? null}
+              horizon={horizon} onHorizon={setHorizon} />
       </div>
-      {holdings.data && <div className="span-2"><Positions data={holdings.data} /></div>}
+      {holdings.data && (
+        <div className="span-2"><Positions data={holdings.data} risk={risk.data} riskError={risk.error} /></div>
+      )}
     </div>
   );
 }

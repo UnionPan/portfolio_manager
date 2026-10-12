@@ -1,9 +1,9 @@
 """FastAPI app factory for the dashboard backend.
 
-`create_app(...)` wires the data endpoints (holdings / risk / frontier) to the
+`create_app(...)` wires the data endpoints (holdings / risk) to the
 portfolio toolbox functions, the Volatility tab to the vol pipeline's outputs
-(app/backend/vol.py), the Optimizer tab to the portfolio engine
-(app/backend/engine.py), keeps positions.csv synced from Robinhood
+(app/backend/vol.py), the Optimizer tab and the frontier to the portfolio engine
+(app/backend/engine.py, frontier.py), keeps positions.csv synced from Robinhood
 (app/backend/positions_sync.py), serves the generated memos and proposals as files,
 and exposes the research / portfolio agents behind POST endpoints. The LLM call
 is injected (`completion_fn`) so the agent endpoints are testable offline; if no
@@ -20,7 +20,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,7 +29,6 @@ from agents.tools.portfolio_tools import _make_tools
 from app.backend import engine as engine_tab
 from app.backend import vol
 from app.backend.positions_sync import PositionsSync
-from core.optimizer import PortfolioOptimizer
 
 _PROJECT_ROOT = Path(__file__).parent.parent.parent
 _DEFAULT_POSITIONS = _PROJECT_ROOT / "data" / "positions" / "positions.csv"
@@ -124,23 +122,6 @@ def create_app(
     def risk(lookback_days: int = 365) -> dict[str, Any]:
         return tools["risk_summary"](lookback_days=lookback_days)
 
-    @app.get("/api/frontier")
-    def frontier(lookback_days: int = 365, n_points: int = 20) -> dict[str, Any]:
-        fr = tools["compute_efficient_frontier"](lookback_days=lookback_days, n_points=n_points)
-        # Mark the key portfolios so the UI can highlight them.
-        markers = {}
-        for obj in ("max_sharpe", "min_variance"):
-            res = tools["optimize_portfolio"](objective=obj, lookback_days=lookback_days)
-            if "error" not in res:
-                markers[obj] = {
-                    "return_pct": res["expected_return_pct"],
-                    "vol_pct": res["expected_vol_pct"],
-                    "sharpe": res["sharpe"],
-                    "weights": res["weights"],
-                }
-        current = _current_point(positions_path, tools, lookback_days)
-        return {**fr, "markers": markers, "current": current}
-
     # ---- Volatility (forecast vs realized, from BigQuery) ----------- #
 
     vol.register(app, vol_data or vol.VolData(), lambda: tools["load_portfolio"]()["weights"])
@@ -190,25 +171,6 @@ def create_app(
         return _run_agent(agent, body.query, "proposal_path")
 
     return app
-
-
-def _current_point(positions_path: Path, tools: dict, lookback_days: int) -> dict[str, Any] | None:
-    """(vol, return) of the *current* weights, for plotting on the frontier."""
-    try:
-        from agents.tools.portfolio_tools import _equity_returns, _equity_weights, _snapshot
-
-        snap = _snapshot(positions_path)
-        eq_w = _equity_weights(snap["weights_all"])
-        rets = _equity_returns(list(eq_w.index), lookback_days)
-        if rets.shape[1] < 1:
-            return None
-        opt = PortfolioOptimizer(rets, cov_estimator="ledoit_wolf")
-        w = eq_w.reindex(opt.tickers).fillna(0.0)
-        ann_ret = float(opt.mu @ w)
-        ann_vol = float(np.sqrt(w.values @ opt.cov.values @ w.values))
-        return {"return_pct": round(ann_ret * 100, 2), "vol_pct": round(ann_vol * 100, 2)}
-    except Exception:
-        return None
 
 
 def _run_agent(agent: Any, query: str, path_key: str) -> dict[str, Any]:

@@ -7,7 +7,24 @@ export interface Holdings {
   n_positions: number;
   weights: Record<string, number>;          // shares of the account value; CASH included, shorts negative
   unrealized_pnl: Record<string, number | null>;   // null when the cost basis is unknown
+  day_change: Record<string, number>;       // $ per position since the prior session's close
+  day_pnl: number | null;
+  prices_date: string | null;               // the session the prices are from
   missing_prices: string[];
+}
+
+/** The current book's forward risk from the engine (GET /api/engine/book). Weights are shares of the account. */
+export interface BookRisk {
+  as_of: string;
+  horizon: number;
+  sigma: number | null;          // st. dev. of the account's return over the horizon
+  sigma_ann: number | null;
+  names: Record<string, { sector: string; weight: number; vol_ann: number | null; risk_share: number | null; beta?: number | null }>;
+  beta_adjusted_net: number | null;   // sum of weight x beta to SPY: the book's market exposure, in account units
+  earnings: { symbol: string; date: string; timing: string | null; weight: number }[];   // reports inside the horizon
+  by_sector: Record<string, { weight: number; gross: number; risk_share: number }>;
+  not_modeled: Record<string, number>;   // held names without enough history for the models
+  models: Record<string, string>;
 }
 
 /** How positions.csv relates to the Robinhood account (app/backend/positions_sync.py). Times are ISO, UTC. */
@@ -35,27 +52,44 @@ export interface RiskSummary {
   error?: string;
 }
 
-export interface FrontierPoint {
-  achieved_return_pct: number;
-  achieved_vol_pct: number;
-  sharpe: number | null;
-  weights: Record<string, number>;
+/** The efficient frontier from the engine's forecasts (GET /api/frontier; app/backend/frontier.py).
+ *  Returns and vols are annual fractions. */
+export type FrontierReturns = "momentum" | "implied" | "historical" | "zero";
+export type FrontierRisk = "forecast" | "historical";
+
+export interface FrontierParams {
+  returns: FrontierReturns;
+  risk: FrontierRisk;
+  lookback: number;          // sessions, for historical returns
+  max_weight: number;        // cap per name, fraction of the portfolio
+  rf: number | null;         // null: the lake's 3-month T-bill yield
+  borrow: number | null;     // margin rate; null: same as rf
 }
 
-export interface FrontierMarker {
-  return_pct: number;
-  vol_pct: number;
-  sharpe: number | null;
-  weights: Record<string, number>;
+export interface FrontierPortfolio {
+  vol: number;
+  ret: number;
+  sharpe?: number;
+  weights?: Record<string, number>;
 }
 
 export interface Frontier {
-  lookback_days: number;
-  n_points: number;
-  frontier: FrontierPoint[];
-  markers: Record<string, FrontierMarker>;
-  current: { return_pct: number; vol_pct: number } | null;
-  error?: string;
+  as_of: string;
+  horizon: number;
+  returns: FrontierReturns;
+  risk: FrontierRisk;
+  rf: number;
+  rf_source: string;
+  borrow: number;
+  max_weight: number;
+  frontier: { vol: number; ret: number }[];
+  min_variance: FrontierPortfolio;
+  max_sharpe: FrontierPortfolio | null;
+  cml: { sharpe: number; lend: [number, number][]; borrow: [number, number][] } | null;
+  account: { vol: number; ret: number; leverage: number; sharpe: number | null };
+  mix: { vol: number; ret: number } | null;
+  not_modeled: Record<string, number>;
+  models: Record<string, string>;
 }
 
 export interface FileMeta {

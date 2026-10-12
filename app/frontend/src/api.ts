@@ -9,6 +9,8 @@ import type {
   FileContent,
   FileMeta,
   Frontier,
+  FrontierParams,
+  BookRisk,
   Holdings,
   PositionsSync,
   RiskSummary,
@@ -19,6 +21,7 @@ import {
   demoFrontier,
   demoHoldings,
   demoMemo,
+  demoBookRisk,
   demoMemos,
   demoPositionsSync,
   demoProposal,
@@ -61,13 +64,20 @@ async function postJSON<T>(path: string, body: unknown): Promise<T> {
 
 export const api = {
   holdings: () => (DEMO_MODE ? demo(demoHoldings) : getJSON<Holdings>("/api/holdings")),
+  bookRisk: (horizon = 3) =>
+    DEMO_MODE ? demo(demoBookRisk) : getJSON<BookRisk>(`/api/engine/book?horizon=${horizon}`),
   positionsSync: () => (DEMO_MODE ? demo(demoPositionsSync) : getJSON<PositionsSync>("/api/positions/sync")),
   syncPositions: () =>
     DEMO_MODE ? demo(demoPositionsSync) : postJSON<PositionsSync>("/api/positions/sync", {}),
   risk: (lookbackDays = 365) =>
     DEMO_MODE ? demo(demoRisk) : getJSON<RiskSummary>(`/api/risk?lookback_days=${lookbackDays}`),
-  frontier: (nPoints = 20) =>
-    DEMO_MODE ? demo(demoFrontier) : getJSON<Frontier>(`/api/frontier?n_points=${nPoints}`),
+  frontier: (p: FrontierParams) => {
+    const q = new URLSearchParams({ returns: p.returns, risk: p.risk, lookback: String(p.lookback),
+                                    max_weight: String(p.max_weight), points: "25" });
+    if (p.rf != null) q.set("rf", String(p.rf));
+    if (p.borrow != null) q.set("borrow", String(p.borrow));
+    return DEMO_MODE ? demo(demoFrontier) : getJSON<Frontier>(`/api/frontier?${q}`);
+  },
   memos: () => (DEMO_MODE ? demo(demoMemos) : getJSON<FileMeta[]>("/api/memos")),
   memo: (name: string) =>
     DEMO_MODE ? demo(demoMemo(name)) : getJSON<FileContent>(`/api/memos/${encodeURIComponent(name)}`),

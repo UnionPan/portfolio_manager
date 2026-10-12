@@ -56,9 +56,11 @@ def _snapshot(positions_path: Path) -> dict[str, Any]:
     """Load the book, mark it to market, and return current weights + value."""
     port = Portfolio.from_csv(positions_path)
     tickers = port.tickers
-    px = data.get_prices(tickers, start=_start_for(10))
-    last = px.ffill().iloc[-1]
+    px = data.get_prices(tickers, start=_start_for(10)).ffill()
+    last = px.iloc[-1]
+    prev = px.iloc[-2] if len(px) > 1 else last
     prices = {t: float(last[t]) for t in tickers if t in last.index and pd.notna(last[t])}
+    prev_prices = {t: float(prev[t]) for t in prices if pd.notna(prev[t])}
     missing = [t for t in tickers if t not in prices]
     # Positions without a quote can't be valued; weights/MV cover the priced
     # subset and `missing` is surfaced to callers.
@@ -73,6 +75,8 @@ def _snapshot(positions_path: Path) -> dict[str, Any]:
         "portfolio": port,
         "priced": priced,
         "prices": prices,
+        "prev_prices": prev_prices,          # the session before `prices` (for today's move)
+        "prices_date": str(px.index[-1].date()) if len(px) else None,
         "weights_all": weights_all,
         "market_value": market_value,
         "missing": missing,
@@ -155,8 +159,14 @@ def _make_tools(positions_path: Path, proposal_dir: Path,
         port: Portfolio = snap["portfolio"]
         priced: Portfolio = snap["priced"]
         pnl = priced.unrealized_pnl(snap["prices"]) if snap["prices"] else pd.Series(dtype=float)
+        prev = snap["prev_prices"]
+        day = {p.ticker: p.shares * (snap["prices"][p.ticker] - prev[p.ticker])
+               for p in priced.positions if p.ticker in prev}
         return {
             "as_of": str(port.as_of),
+            "prices_date": snap["prices_date"],
+            "day_change": {k: _round(v, 2) for k, v in day.items()},   # $ per position since the prior close
+            "day_pnl": _round(sum(day.values()), 2) if day else None,
             "market_value": _round(snap["market_value"], 2),
             "cash": _round(port.cash, 2),
             "n_positions": len(port.positions),

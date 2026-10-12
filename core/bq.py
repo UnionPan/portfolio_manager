@@ -261,6 +261,13 @@ def dividends(*, as_of: str | dt.date | None = None) -> pd.DataFrame:
     return _with_versions(_dates(df, "ex_date").sort_values(["symbol", "ex_date"]).reset_index(drop=True), v)
 
 
+def latest_macro(series_id: str) -> tuple[float, dt.date] | None:
+    """The newest observation of a FRED series in the lake (as currently revised): (value, date)."""
+    df = query(f"SELECT date, value FROM `{{project}}.{LAKE}.macro_daily` WHERE series_id = @s AND value IS NOT NULL "
+               "ORDER BY date DESC, realtime_start DESC LIMIT 1", {"s": series_id})
+    return (float(df["value"].iloc[0]), pd.Timestamp(df["date"].iloc[0]).date()) if len(df) else None
+
+
 def quotes(*, start: str | dt.date | None = None, as_of: str | dt.date | None = None) -> pd.DataFrame:
     """5-minute bid/ask snapshots: symbol, snapshot_ts, bid, ask (dt partitions from `start` through
     `as_of`, today by default)."""

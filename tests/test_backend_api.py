@@ -9,6 +9,7 @@ offline. We also assert no order/execution route exists.
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 from pathlib import Path
 
 import numpy as np
@@ -203,13 +204,33 @@ def test_risk(tmp_path: Path, synthetic_market: None) -> None:
     assert "sharpe" in r.json() and "beta_to_spy" in r.json()
 
 
-def test_frontier_has_markers_and_current(tmp_path: Path, synthetic_market: None) -> None:
-    r = _client(tmp_path).get("/api/frontier?n_points=6")
-    assert r.status_code == 200
-    body = r.json()
-    assert len(body["frontier"]) == 6
-    assert "max_sharpe" in body["markers"] and "min_variance" in body["markers"]
-    assert body["current"] is not None and "vol_pct" in body["current"]
+def test_frontier_from_the_engine(tmp_path: Path, synthetic_market: None) -> None:
+    api = _client(tmp_path)
+    body = api.get("/api/frontier?returns=historical&points=8&rf=0.03&borrow=0.06").json()
+    curve = body["frontier"]
+    assert len(curve) == 8 and all(b["ret"] >= a["ret"] - 1e-9 for a, b in itertools.pairwise(curve))
+    assert body["min_variance"]["vol"] <= min(p["vol"] for p in curve) + 1e-9
+    t, cml = body["max_sharpe"], body["cml"]
+    assert cml["lend"][0] == [0.0, 0.03] and cml["lend"][1] == [t["vol"], t["ret"]]
+    (x0, y0), (x1, y1) = cml["borrow"]
+    assert (y1 - y0) / (x1 - x0) == pytest.approx((t["ret"] - 0.06) / t["vol"])      # borrowing costs the margin rate
+    assert cml["sharpe"] == pytest.approx((t["ret"] - 0.03) / t["vol"])
+    # the account as it is (the fixture holds some cash, no margin) vs its positions scaled to 1x
+    acct, mix = body["account"], body["mix"]
+    assert acct["leverage"] < 1 and acct["vol"] == pytest.approx(acct["leverage"] * mix["vol"], rel=1e-6)
+    assert body["rf_source"] == "set by you" and body["not_modeled"] == {}
+
+
+def test_frontier_choices_and_limits(tmp_path: Path, synthetic_market: None) -> None:
+    api = _client(tmp_path)
+    zero = api.get("/api/frontier?returns=zero&rf=0.03").json()
+    assert zero["max_sharpe"] is None and zero["cml"] is None              # no view: only minimum variance
+    assert {round(p["ret"], 9) for p in zero["frontier"]} == {0.03}
+    assert api.get("/api/frontier?risk=historical&returns=implied").status_code == 200
+    r = api.get("/api/frontier?returns=historical&max_weight=0.2")
+    assert r.status_code == 422 and "raise it to at least 34%" in r.json()["detail"]
+    assert api.get("/api/frontier?returns=nonsense").status_code == 422
+    assert api.get("/api/frontier").json()["rf_source"] == "the engine's default cash rate"
 
 
 # ---- volatility tab ------------------------------------------------- #
@@ -298,6 +319,20 @@ def test_engine_proposal_explains_every_name(tmp_path: Path, synthetic_market: N
     assert {x["sector"] for x in body["risk_by_sector"]} == {"Mega-cap Tech", "Semiconductors"}
     assert "vol" in body["provenance"] and body["risk_check"]["backtest"]["book"] == pytest.approx(0.92)
     assert "nothing is sent to a broker" in body["note"]
+
+
+def test_engine_book_risk_by_name_and_sector(tmp_path: Path, synthetic_market: None) -> None:
+    api = _client(tmp_path)
+    body = api.get("/api/engine/book?horizon=3").json()
+    names = body["names"]
+    assert set(names) == {"AAPL", "MSFT", "NVDA"} and body["not_modeled"] == {}
+    assert sum(n["risk_share"] for n in names.values()) == pytest.approx(1.0)
+    assert all(n["vol_ann"] > 0 for n in names.values())
+    tech = body["by_sector"]["Mega-cap Tech"]
+    assert tech["weight"] == pytest.approx(names["AAPL"]["weight"] + names["MSFT"]["weight"], rel=1e-5)
+    assert tech["risk_share"] == pytest.approx(names["AAPL"]["risk_share"] + names["MSFT"]["risk_share"], rel=1e-5)
+    assert body["sigma_ann"] == pytest.approx(body["sigma"] * (252 / 3) ** 0.5, rel=1e-4)   # sigma is rounded to 6 places
+    assert api.get("/api/engine/book?horizon=4").status_code == 422
 
 
 def test_engine_spec_choices(tmp_path: Path, synthetic_market: None) -> None:
@@ -407,3 +442,23 @@ def test_no_order_or_money_routes(tmp_path: Path, synthetic_market: None) -> Non
     paths = " ".join(r.path for r in app.routes).lower()
     for banned in ("order", "buy", "sell", "trade", "transfer", "withdraw", "deposit", "execute"):
         assert banned not in paths, f"forbidden route fragment: {banned}"
+
+
+def test_book_risk_betas_and_earnings_window() -> None:
+    from app.backend import engine as eng
+
+    rng = np.random.default_rng(3)
+    idx = pd.bdate_range("2025-01-01", periods=300)
+    spy = rng.normal(0, 0.01, len(idx))
+    rets = pd.DataFrame({"SPY": spy, "HI": 2 * spy + rng.normal(0, 0.001, len(idx)), "NEW": np.nan}, index=idx)
+    rets.loc[idx[-30:], "NEW"] = rng.normal(0, 0.01, 30)
+    betas = eng._betas(rets, ["HI", "NEW", "GONE"])
+    assert betas["HI"] == pytest.approx(2.0, abs=0.02) and set(betas) == {"HI"}   # NEW: under 60 days
+
+    t = pd.Timestamp("2026-10-09")                     # a Friday; 3 sessions: Mon 12 .. Wed 14
+    events = pd.DataFrame({"symbol": ["A", "B", "C", "D", "E"],
+                           "report_date": ["2026-10-09", "2026-10-09", "2026-10-14", "2026-10-14", "2026-10-15"],
+                           "timing": ["pm", "am", "am", "pm", "am"]})
+    w = pd.Series({"A": 0.1, "B": 0.1, "C": 0.1, "D": 0.1, "E": 0.1})
+    hits = eng._earnings_in_window(events, list(w.index), t, 3, w)
+    assert [h["symbol"] for h in hits] == ["A", "C"]  # after Friday's close, and before Wednesday's close

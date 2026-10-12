@@ -1,6 +1,7 @@
 import { useState } from "react";
 
-import type { Holdings } from "../types";
+import type { BookRisk, Holdings } from "../types";
+import Allocation from "./Allocation";
 import { usd } from "./format";
 
 const STORAGE_KEY = "overview.positions.open";
@@ -13,8 +14,8 @@ function readOpen(): boolean {
   }
 }
 
-/** Every position as a share of the account, longs then shorts, with unrealized P&L. Collapsible. */
-export default function Positions({ data }: { data: Holdings }) {
+/** Positions: a sector pie to click through, and every position in a table (collapsible). */
+export default function Positions({ data, risk, riskError }: { data: Holdings; risk: BookRisk | null; riskError: string | null }) {
   const [open, setOpen] = useState<boolean>(readOpen);
   const toggle = () => {
     const next = !open;
@@ -42,9 +43,10 @@ export default function Positions({ data }: { data: Holdings }) {
           <span className={pnl >= 0 ? "pos" : "neg"}>{usd(pnl)}</span>
         </span>
         <button className="ghost" onClick={toggle} aria-expanded={open} aria-controls="ov-positions-table">
-          {open ? "Hide" : "Show"}
+          {open ? "Hide table" : "Show table"}
         </button>
       </div>
+      <Allocation holdings={data} risk={risk} riskError={riskError} />
       {open && (
         <div id="ov-positions-table">
           <table className="ov-table">
@@ -52,12 +54,14 @@ export default function Positions({ data }: { data: Holdings }) {
               <tr>
                 <th>Ticker</th>
                 <th colSpan={2}>Share of account</th>
+                <th>Today</th>
                 <th>Unrealized P&amp;L</th>
               </tr>
             </thead>
             <tbody>
               {[...longs, ...shorts].map(([ticker, w], i) => {
                 const p = data.unrealized_pnl[ticker];
+                const d = data.day_change?.[ticker] ?? null;
                 return (
                   <tr key={ticker} className={i === longs.length && i > 0 ? "ov-first-short" : ""}>
                     <td>{ticker}{w < 0 && <span className="ov-short-tag">short</span>}</td>
@@ -67,6 +71,7 @@ export default function Positions({ data }: { data: Holdings }) {
                       </span>
                     </td>
                     <td className={w < 0 ? "neg" : ""}>{(w * 100).toFixed(1).replace("-", "−")}%</td>
+                    <td className={d == null ? "muted" : d >= 0 ? "pos" : "neg"}>{d == null ? "-" : usd(d)}</td>
                     <td className={p == null ? "muted" : p >= 0 ? "pos" : "neg"}>{p == null ? "-" : usd(p)}</td>
                   </tr>
                 );

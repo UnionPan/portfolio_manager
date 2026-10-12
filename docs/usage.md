@@ -8,9 +8,10 @@ the equivalent programmatic entry points.
 
 | Tab | What it shows |
 |-----|---------------|
-| **Holdings** | your `positions.csv` marked to market — weights, values, day change |
-| **Risk** | vol, Sharpe/Sortino, drawdown, VaR/CVaR, beta to SPY, factor exposures |
-| **Frontier** | the efficient frontier for your universe (Recharts scatter) with max-Sharpe, min-variance, and current-portfolio markers |
+| **Tape** (top line) | the account right now: value, today's move, unrealized P&L, leverage, margin or cash, and when it was synced |
+| **Overview** | the account (with a *Refresh* button that pulls positions from Robinhood); the efficient frontier of your names from the engine's forecasts, with your account at its real leverage and the capital market line; the next sessions' risk (typical and bad-case moves, market exposure, the names and sectors driving it, earnings in the window); and a sector pie to click through, over the positions table |
+| **Volatility** | published forecasts against realized volatility, per name |
+| **Optimizer** | the portfolio engine's proposal for a spec, explained name by name |
 | **Research** | run the research agent on a question; browse and render saved memos |
 | **Rebalance** | run the portfolio agent for a proposal; browse and render saved proposals |
 | **Notebook / Console** | an embedded JupyterLab workspace scoped to `data/` and `notebooks/`, running in the project venv so `import core` works |

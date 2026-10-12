@@ -82,6 +82,13 @@ def test_load_portfolio(toolbox) -> None:
     assert out["n_positions"] == 3
     assert "CASH" in out["weights"]
     assert out["market_value"] > 0
+    # today's move: shares x (last price - the session before), per position and in total
+    px = pt.data.get_prices(TICKERS)
+    shares = {"AAPL": 100, "MSFT": 50, "NVDA": 30}
+    for t, n in shares.items():
+        assert out["day_change"][t] == pytest.approx(n * (px[t].iloc[-1] - px[t].iloc[-2]), abs=0.01)
+    assert out["day_pnl"] == pytest.approx(sum(out["day_change"].values()), abs=0.03)
+    assert out["prices_date"] == str(px.index[-1].date())
 
 
 def test_risk_summary(toolbox) -> None:
