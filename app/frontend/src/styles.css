@@ -436,7 +436,6 @@ button.ghost:disabled { opacity: 0.5; cursor: progress; }
 .ov-positions-head { display: flex; align-items: center; gap: 14px; }
 .ov-positions-head h2 { margin: 0; padding: 0; border: none; }
 .ov-positions-summary { flex: 1; color: var(--muted); font-family: var(--font-mono); font-size: 12px; font-variant-numeric: tabular-nums; }
-.ov-positions .ov-table { margin-top: 12px; }
 
 /* frontier controls (Frontier.tsx) */
 .fr-controls { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
@@ -477,21 +476,10 @@ button.ghost:disabled { opacity: 0.5; cursor: progress; }
 .alloc-legend button:hover { background: var(--panel-2); }
 .alloc-legend-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .alloc-legend-num, .alloc-legend-key span:nth-child(n+3) { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
-.alloc-names { list-style: none; margin: 12px 0 0; padding: 8px 0 0; border-top: 1px dotted var(--rule);
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px 16px; }
-.alloc-names li { display: grid; grid-template-columns: 66px auto 54px 1fr; gap: 6px; align-items: baseline; font-family: var(--font-mono); font-size: 12px; }
-.alloc-names li span:last-child { text-align: right; }
-.alloc-names .link { display: inline-flex; align-items: center; gap: 5px; }
 button.link { background: none; border: none; padding: 0; color: var(--rust); cursor: pointer; font: inherit; text-decoration: underline; }
-.ov-table th, .ov-table td { padding: 6px 10px; }
-.ov-table td:first-child { width: 150px; }
-.ov-table td.ov-bar-col { width: 55%; }
-.ov-table td:nth-child(3) { width: 80px; }
 .ov-bar-track { display: block; height: 8px; background: var(--panel-2); border: 1px solid var(--rule); border-radius: 1px; }
 .ov-bar { display: block; height: 100%; background: var(--forest); }
-.ov-bar.short { background: var(--red); opacity: 0.8; }
 .ov-short-tag {
   margin-left: 8px; font-size: 9.5px; letter-spacing: 0.5px; text-transform: uppercase;
   color: var(--red); border: 1px solid var(--red); border-radius: 2px; padding: 0 4px;
 }
-.ov-table tr.ov-first-short td { border-top: 1.5px solid var(--rule-dark); }

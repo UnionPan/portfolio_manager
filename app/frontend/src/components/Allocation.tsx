@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Cell, Pie, PieChart, Tooltip } from "recharts";
+import { Cell, Pie, PieChart } from "recharts";
 
 import type { BookRisk, Holdings } from "../types";
 import { usd } from "./format";
@@ -82,13 +82,12 @@ function Hatches({ ids }: { ids: [string, string][] }) {
   );
 }
 
-function Detail({ sector, name, total, onName, fills }: {
-  sector: Sector | null; name: Name | null; total: number; onName: (t: string) => void; fills: string[];
-}) {
+function Detail({ sector, name, nameFill, total }: { sector: Sector | null; name: Name | null; nameFill: string | null; total: number }) {
   if (name) {
     return (
       <div className="alloc-detail">
         <div className="alloc-detail-head">
+          {nameFill && <span className="alloc-swatch" style={{ background: nameFill }} />}
           <span className="alloc-ticker">{name.ticker}</span>
           {name.weight < 0 && <span className="ov-short-tag">short</span>}
           <span className="muted">{name.sector}</span>
@@ -121,18 +120,7 @@ function Detail({ sector, name, total, onName, fills }: {
           <div><dt>Unrealized P&amp;L</dt><dd className={tone(pnl)}>{signedUsd(pnl)}</dd></div>
           <div title="Its share of the book's forecast variance"><dt>Share of risk</dt><dd>{pctText(sector.risk, 0)}</dd></div>
         </dl>
-        <ul className="alloc-names">
-          {sector.names.map((n, i) => (
-            <li key={n.ticker}>
-              <button className="link" onClick={() => onName(n.ticker)}>
-                <span className="alloc-swatch" style={{ background: fills[i] }} />{n.ticker}
-              </button>
-              {n.weight < 0 ? <span className="ov-short-tag">short</span> : <span />}
-              <span>{pctText(n.weight)}</span>
-              <span className={tone(n.today)}>{signedUsd(n.today)}</span>
-            </li>
-          ))}
-        </ul>
+        <p className="chart-note">Point at a slice for one name; click a sector to open it.</p>
       </div>
     );
   }
@@ -143,9 +131,14 @@ function Detail({ sector, name, total, onName, fills }: {
 export default function Allocation({ holdings, risk, riskError }: { holdings: Holdings; risk: BookRisk | null; riskError: string | null }) {
   const sectors = useMemo(() => buildSectors(holdings, risk), [holdings, risk]);
   const [picked, setPicked] = useState<string | null>(null);
-  const [nameId, setNameId] = useState<string | null>(null);
+  const [nameId, setNameId] = useState<string | null>(null);          // clicked: stays shown
+  const [hoverSector, setHoverSector] = useState<string | null>(null);
+  const [hoverName, setHoverName] = useState<string | null>(null);
   const sector = sectors.find((s) => s.sector === picked) ?? sectors[0] ?? null;
-  const name = sector?.names.find((n) => n.ticker === nameId) ?? null;
+  const pick = (s: string) => { setPicked(s); setNameId(null); setHoverName(null); };
+  // the detail card follows the pointer, and falls back to what was clicked
+  const shownName = sector?.names.find((n) => n.ticker === (hoverName ?? (hoverSector ? null : nameId))) ?? null;
+  const shownSector = sectors.find((s) => s.sector === hoverSector) ?? sector;
 
   const sectorHatches: [string, string][] = sectors.filter((s) => s.net < 0).map((s) => [`hs-${s.color.slice(1)}`, s.color]);
   const nameFills = (sector?.names ?? []).map((_, i) => nameColor(i));
@@ -158,6 +151,8 @@ export default function Allocation({ holdings, risk, riskError }: { holdings: Ho
   else if (risk && Object.keys(risk.not_modeled).length)
     notes.push(`No forecast vol or risk share for ${Object.keys(risk.not_modeled).join(", ")}: under 3 months of history.`);
   if (sectors.some((s) => s.names.some((n) => n.weight < 0))) notes.push("Hatched slices are shorts, sized by their absolute value.");
+  const noCost = sectors.flatMap((s) => s.names).filter((n) => n.pnl == null).map((n) => n.ticker);
+  if (noCost.length) notes.push(`No cost basis for ${noCost.join(", ")}, so no unrealized P&L.`);
 
   if (!sectors.length) return <p className="muted">No positions.</p>;
   return (
@@ -167,14 +162,14 @@ export default function Allocation({ holdings, risk, riskError }: { holdings: Ho
           <Hatches ids={sectorHatches} />
           <Pie data={sectors} dataKey="gross" nameKey="sector" cx="50%" cy="50%" outerRadius={112} innerRadius={46}
                paddingAngle={1} stroke="var(--panel)" strokeWidth={1.5} isAnimationActive={false}
-               onClick={(d: { sector: string }) => { setPicked(d.sector); setNameId(null); }}>
+               onClick={(d: { sector: string }) => pick(d.sector)}
+               onMouseEnter={(d: { sector: string }) => setHoverSector(d.sector)} onMouseLeave={() => setHoverSector(null)}>
             {sectors.map((s) => (
               <Cell key={s.sector} cursor="pointer" fill={s.net < 0 ? `url(#hs-${s.color.slice(1)})` : s.color}
                     stroke={sector && s.sector === sector.sector ? "var(--ink)" : "var(--panel)"}
                     strokeWidth={sector && s.sector === sector.sector ? 2.5 : 1.5} />
             ))}
           </Pie>
-          <Tooltip formatter={(v: number, _n, p) => [`${pctText(v)} of the account`, (p.payload as Sector).sector]} />
         </PieChart>
         <figcaption>Sectors · share of the account (gross)</figcaption>
       </figure>
@@ -182,7 +177,7 @@ export default function Allocation({ holdings, risk, riskError }: { holdings: Ho
       <ol className="alloc-legend" aria-label="sectors">
         {sectors.map((s) => (
           <li key={s.sector} className={sector?.sector === s.sector ? "on" : ""}>
-            <button onClick={() => { setPicked(s.sector); setNameId(null); }}>
+            <button onClick={() => pick(s.sector)} onMouseEnter={() => setHoverSector(s.sector)} onMouseLeave={() => setHoverSector(null)}>
               <span className="alloc-swatch" style={{ background: s.color }} />
               <span className="alloc-legend-name">{s.sector}</span>
               <span className="alloc-legend-num">{pctText(s.gross, 0)}</span>
@@ -199,13 +194,14 @@ export default function Allocation({ holdings, risk, riskError }: { holdings: Ho
             <Hatches ids={nameHatches} />
             <Pie data={sector.names} dataKey={(n: Name) => Math.abs(n.weight)} nameKey="ticker" cx="50%" cy="50%"
                  outerRadius={82} innerRadius={30} paddingAngle={1} stroke="var(--panel)" strokeWidth={1.5}
-                 isAnimationActive={false} onClick={(d: { ticker: string }) => setNameId(d.ticker)}>
+                 isAnimationActive={false} onClick={(d: { ticker: string }) => setNameId(d.ticker)}
+                 onMouseEnter={(d: { ticker: string }) => setHoverName(d.ticker)} onMouseLeave={() => setHoverName(null)}>
               {sector.names.map((n, i) => (
                 <Cell key={n.ticker} cursor="pointer" fill={n.weight < 0 ? `url(#hn-${i})` : nameFills[i]}
-                      stroke={n.ticker === nameId ? "var(--ink)" : "var(--panel)"} strokeWidth={n.ticker === nameId ? 2 : 1.5} />
+                      stroke={n.ticker === shownName?.ticker ? "var(--ink)" : "var(--panel)"}
+                      strokeWidth={n.ticker === shownName?.ticker ? 2 : 1.5} />
               ))}
             </Pie>
-            <Tooltip formatter={(v: number, _n, p) => [pctText(v), (p.payload as Name).ticker + ((p.payload as Name).weight < 0 ? " (short)" : "")]} />
           </PieChart>
           <figcaption>
             {sector.sector}
@@ -214,7 +210,8 @@ export default function Allocation({ holdings, risk, riskError }: { holdings: Ho
         </figure>
       )}
 
-      <Detail sector={sector} name={name} total={holdings.market_value} onName={setNameId} fills={nameFills} />
+      <Detail sector={shownSector} name={shownName} total={holdings.market_value}
+              nameFill={shownName && sector ? nameFills[sector.names.indexOf(shownName)] : null} />
 
       {notes.length > 0 && <p className="chart-note alloc-note">{notes.join(" ")}</p>}
     </div>
