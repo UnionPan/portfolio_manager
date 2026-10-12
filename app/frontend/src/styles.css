@@ -479,8 +479,9 @@ button.ghost:disabled { opacity: 0.5; cursor: progress; }
 .alloc-legend-num, .alloc-legend-key span:nth-child(n+3) { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
 .alloc-names { list-style: none; margin: 12px 0 0; padding: 8px 0 0; border-top: 1px dotted var(--rule);
   display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px 16px; }
-.alloc-names li { display: grid; grid-template-columns: 52px auto 54px 1fr; gap: 6px; align-items: baseline; font-family: var(--font-mono); font-size: 12px; }
+.alloc-names li { display: grid; grid-template-columns: 66px auto 54px 1fr; gap: 6px; align-items: baseline; font-family: var(--font-mono); font-size: 12px; }
 .alloc-names li span:last-child { text-align: right; }
+.alloc-names .link { display: inline-flex; align-items: center; gap: 5px; }
 button.link { background: none; border: none; padding: 0; color: var(--rust); cursor: pointer; font: inherit; text-decoration: underline; }
 .ov-table th, .ov-table td { padding: 6px 10px; }
 .ov-table td:first-child { width: 150px; }

@@ -8,6 +8,7 @@ export interface Holdings {
   weights: Record<string, number>;          // shares of the account value; CASH included, shorts negative
   unrealized_pnl: Record<string, number | null>;   // null when the cost basis is unknown
   day_change: Record<string, number>;       // $ per position since the prior session's close
+  sectors?: Record<string, string>;         // from the universe catalog (pipeline/universe.csv)
   day_pnl: number | null;
   prices_date: string | null;               // the session the prices are from
   missing_prices: string[];

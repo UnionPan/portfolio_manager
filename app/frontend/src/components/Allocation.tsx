@@ -6,7 +6,8 @@ import { usd } from "./format";
 
 // Warm editorial palette, one hue per sector (largest sector first).
 const PALETTE = ["#b5532d", "#c98a2e", "#5f8a4b", "#3d7486", "#7a5c99", "#a3434f",
-                 "#8a7a3d", "#4e6e5d", "#9c6b3f", "#5b6f9e", "#b07aa1", "#7d7466"];
+                 "#8a7a3d", "#4e6e5d", "#9c6b3f", "#5b6f9e", "#b07aa1", "#7d7466",
+                 "#2f6b62", "#c4a35a", "#6d3b52", "#93a8b8"];
 const HATCH = "#f3ecdc";
 
 interface Name {
@@ -42,7 +43,7 @@ function buildSectors(h: Holdings, risk: BookRisk | null): Sector[] {
   for (const [ticker, weight] of Object.entries(h.weights)) {
     if (ticker === "CASH") continue;
     const r = risk?.names[ticker];
-    const sector = r?.sector ?? "Unclassified";
+    const sector = h.sectors?.[ticker] ?? r?.sector ?? "Unclassified";
     const name: Name = {
       ticker, sector, weight, value: weight * h.market_value,
       pnl: h.unrealized_pnl[ticker] ?? null, today: h.day_change?.[ticker] ?? null,
@@ -63,14 +64,10 @@ function buildSectors(h: Holdings, risk: BookRisk | null): Sector[] {
     .map((s, i) => ({ ...s, color: PALETTE[i % PALETTE.length] }));
 }
 
-/** A shade of the sector's hue for the i-th of n names (largest darkest). */
-function shade(hex: string, i: number, n: number): string {
-  const t = n <= 1 ? 0 : (i / (n - 1)) * 0.55;
-  const c = parseInt(hex.slice(1), 16);
-  const mix = (v: number) => Math.round(v + (243 - v) * t);
-  const r = mix((c >> 16) & 255), g = mix((c >> 8) & 255), b = mix(c & 255);
-  return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
-}
+// Names inside a sector get their own distinct hues (shades of one color blur together).
+const NAME_PALETTE = ["#3d7486", "#c98a2e", "#a3434f", "#5f8a4b", "#7a5c99", "#b5532d",
+                      "#5b6f9e", "#8a7a3d", "#b07aa1", "#4e6e5d", "#9c6b3f", "#7d7466"];
+const nameColor = (i: number) => NAME_PALETTE[i % NAME_PALETTE.length];
 
 function Hatches({ ids }: { ids: [string, string][] }) {
   return (
@@ -85,7 +82,9 @@ function Hatches({ ids }: { ids: [string, string][] }) {
   );
 }
 
-function Detail({ sector, name, total, onName }: { sector: Sector | null; name: Name | null; total: number; onName: (t: string) => void }) {
+function Detail({ sector, name, total, onName, fills }: {
+  sector: Sector | null; name: Name | null; total: number; onName: (t: string) => void; fills: string[];
+}) {
   if (name) {
     return (
       <div className="alloc-detail">
@@ -123,9 +122,11 @@ function Detail({ sector, name, total, onName }: { sector: Sector | null; name: 
           <div title="Its share of the book's forecast variance"><dt>Share of risk</dt><dd>{pctText(sector.risk, 0)}</dd></div>
         </dl>
         <ul className="alloc-names">
-          {sector.names.map((n) => (
+          {sector.names.map((n, i) => (
             <li key={n.ticker}>
-              <button className="link" onClick={() => onName(n.ticker)}>{n.ticker}</button>
+              <button className="link" onClick={() => onName(n.ticker)}>
+                <span className="alloc-swatch" style={{ background: fills[i] }} />{n.ticker}
+              </button>
               {n.weight < 0 ? <span className="ov-short-tag">short</span> : <span />}
               <span>{pctText(n.weight)}</span>
               <span className={tone(n.today)}>{signedUsd(n.today)}</span>
@@ -147,7 +148,7 @@ export default function Allocation({ holdings, risk, riskError }: { holdings: Ho
   const name = sector?.names.find((n) => n.ticker === nameId) ?? null;
 
   const sectorHatches: [string, string][] = sectors.filter((s) => s.net < 0).map((s) => [`hs-${s.color.slice(1)}`, s.color]);
-  const nameFills = (sector?.names ?? []).map((_, i) => shade(sector!.color, i, sector!.names.length));
+  const nameFills = (sector?.names ?? []).map((_, i) => nameColor(i));
   const nameHatches: [string, string][] = (sector?.names ?? [])
     .map((_, i) => [`hn-${i}`, nameFills[i]] as [string, string])
     .filter((_, i) => sector!.names[i].weight < 0);
@@ -169,7 +170,8 @@ export default function Allocation({ holdings, risk, riskError }: { holdings: Ho
                onClick={(d: { sector: string }) => { setPicked(d.sector); setNameId(null); }}>
             {sectors.map((s) => (
               <Cell key={s.sector} cursor="pointer" fill={s.net < 0 ? `url(#hs-${s.color.slice(1)})` : s.color}
-                    opacity={sector && s.sector !== sector.sector ? 0.45 : 1} />
+                    stroke={sector && s.sector === sector.sector ? "var(--ink)" : "var(--panel)"}
+                    strokeWidth={sector && s.sector === sector.sector ? 2.5 : 1.5} />
             ))}
           </Pie>
           <Tooltip formatter={(v: number, _n, p) => [`${pctText(v)} of the account`, (p.payload as Sector).sector]} />
@@ -212,7 +214,7 @@ export default function Allocation({ holdings, risk, riskError }: { holdings: Ho
         </figure>
       )}
 
-      <Detail sector={sector} name={name} total={holdings.market_value} onName={setNameId} />
+      <Detail sector={sector} name={name} total={holdings.market_value} onName={setNameId} fills={nameFills} />
 
       {notes.length > 0 && <p className="chart-note alloc-note">{notes.join(" ")}</p>}
     </div>

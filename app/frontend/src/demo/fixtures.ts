@@ -76,6 +76,8 @@ export const demoHoldings: Holdings = {
   },
   day_change: { AAPL: 412.3, MSFT: -96.4, NVDA: 1180.2, JPM: 88.1, AMZN: -310.7, GOOGL: 145.9, XOM: -52.6 },
   day_pnl: 1366.8,
+  sectors: { AAPL: "Mega-cap Tech", MSFT: "Mega-cap Tech", GOOGL: "Mega-cap Tech", AMZN: "Mega-cap Tech",
+             NVDA: "Semiconductors", JPM: "Financials", XOM: "Energy" },
   prices_date: "2026-07-02",
   missing_prices: [],
 };

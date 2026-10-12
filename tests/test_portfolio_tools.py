@@ -89,6 +89,13 @@ def test_load_portfolio(toolbox) -> None:
         assert out["day_change"][t] == pytest.approx(n * (px[t].iloc[-1] - px[t].iloc[-2]), abs=0.01)
     assert out["day_pnl"] == pytest.approx(sum(out["day_change"].values()), abs=0.03)
     assert out["prices_date"] == str(px.index[-1].date())
+    assert out["sectors"] == {"AAPL": "Mega-cap Tech", "MSFT": "Mega-cap Tech", "NVDA": "Semiconductors"}
+
+
+def test_sectors_fall_back_to_other(tmp_path: Path) -> None:
+    (tmp_path / "u.csv").write_text("symbol,name,asset_class,sector,reason,history_start\nAAA,A,stock,Tech,x,\n")
+    assert pt._sectors(["AAA", "ZZZ"], tmp_path / "u.csv") == {"AAA": "Tech", "ZZZ": "Other"}
+    assert pt._sectors(["AAA"], tmp_path / "missing.csv") == {"AAA": "Other"}
 
 
 def test_risk_summary(toolbox) -> None:
