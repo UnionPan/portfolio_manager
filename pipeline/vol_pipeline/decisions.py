@@ -97,6 +97,8 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--horizons", type=int, nargs="+", default=None)
     ap.add_argument("--start", default=settings.EVAL_START)
+    ap.add_argument("--data-as-of", default=None,
+                    help="read the data kept on this day, or this exact version (e.g. 2026-10-12T110512Z), to repeat a past run; see the run's data.* tags")
     args = ap.parse_args(argv)
 
     tracking.setup_logging()
@@ -104,7 +106,9 @@ def main(argv: list[str] | None = None) -> None:
     tracking.connect()
     from core.engine import Engine
 
-    run(Engine.from_bigquery(), horizons=args.horizons, start=args.start)
+    engine = Engine.from_bigquery(data_as_of=args.data_as_of)
+    tracking.record_data(engine.market.data_versions)
+    run(engine, horizons=args.horizons, start=args.start)
 
 
 if __name__ == "__main__":

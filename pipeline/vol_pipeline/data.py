@@ -3,6 +3,9 @@
     data.daily_bars()                          # BigQuery pm_lake.bars_1d, stocks and ETFs
     data.daily_bars(start="2026-08-01")
     data.daily_bars(source="local")            # core.store's synced Parquet (no GCP)
+    data.daily_bars(as_of="2026-10-12")        # the version kept that day (core.bq: Versions)
+
+BigQuery reads carry what they read in df.attrs["data_versions"]; local reads are unversioned.
 """
 
 from __future__ import annotations
@@ -19,10 +22,16 @@ from core import bq
 from vol_pipeline import settings
 
 
-def daily_bars(*, start: str | dt.date | None = None, source: str = "bigquery") -> pd.DataFrame:
+def _local(df: pd.DataFrame, *tables: str) -> pd.DataFrame:
+    df.attrs["data_versions"] = {t: bq.DataVersion(t, "local", "data/lake") for t in tables}
+    return df
+
+
+def daily_bars(*, start: str | dt.date | None = None, source: str = "bigquery",
+               as_of: str | dt.date | None = None) -> pd.DataFrame:
     """Official daily bars for every non-index symbol, sorted by symbol and date."""
     if source == "bigquery":
-        return bq.daily_bars(start=start)
+        return bq.daily_bars(start=start, as_of=as_of)
     if source == "local":
         from core import store
 
@@ -35,25 +44,25 @@ def daily_bars(*, start: str | dt.date | None = None, source: str = "bigquery") 
 
             df = vm.trim_history(df, uni.set_index("symbol")["history_start"])
         df["date"] = pd.to_datetime(df["date"]).astype("datetime64[ns]")
-        return df.sort_values(["symbol", "date"]).reset_index(drop=True)
+        return _local(df.sort_values(["symbol", "date"]).reset_index(drop=True), "bars_1d", "universe")
     raise ValueError("source must be 'bigquery' or 'local'")
 
 
-def universe(*, source: str = "bigquery") -> pd.DataFrame:
+def universe(*, source: str = "bigquery", as_of: str | dt.date | None = None) -> pd.DataFrame:
     """symbol, sector (and name, asset_class) for the collection universe."""
     if source == "bigquery":
-        return bq.universe()
+        return bq.universe(as_of=as_of)
     if source == "local":
         from core import store
 
-        return store.universe(con=store.duck())[["symbol", "sector"]]
+        return _local(store.universe(con=store.duck())[["symbol", "sector"]], "universe")
     raise ValueError("source must be 'bigquery' or 'local'")
 
 
-def earnings_events(*, source: str = "bigquery") -> pd.DataFrame:
+def earnings_events(*, source: str = "bigquery", as_of: str | dt.date | None = None) -> pd.DataFrame:
     """symbol, report_date, timing for every known earnings report."""
     if source == "bigquery":
-        return bq.earnings_events()
+        return bq.earnings_events(as_of=as_of)
     if source == "local":
         from core import store
 

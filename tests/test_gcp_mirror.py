@@ -21,3 +21,9 @@ def test_terraform_mirrors_every_lake_table() -> None:
     main_tf = (GCP / "main.tf").read_text()
     for table in schemas.lake.SCHEMAS:
         assert f"{table} " in main_tf or f"{table}=" in main_tf.replace(" ", "")
+
+
+def test_terraform_exposes_every_versioned_table() -> None:
+    main_tf = (GCP / "main.tf").read_text()
+    versioned = main_tf.split("versioned = [")[1].split("]")[0]
+    assert sorted(v.strip().strip('"') for v in versioned.split(",")) == sorted(schemas.lake.SNAPSHOT_TABLES)

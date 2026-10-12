@@ -100,6 +100,19 @@ resource "google_storage_bucket" "ml" {
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
   labels                      = local.labels
+
+  # a re-run overwrites its day's file: the replaced one stays readable for a year
+  versioning {
+    enabled = true
+  }
+  lifecycle_rule {
+    condition {
+      days_since_noncurrent_time = 365
+    }
+    action {
+      type = "Delete"
+    }
+  }
 }
 
 resource "google_bigquery_dataset" "ml" {

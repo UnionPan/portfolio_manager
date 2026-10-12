@@ -10,16 +10,25 @@ Layout (one bucket):
     earnings/dt=YYYY-MM-DD/earnings.parquet   earnings dates as known on that day
     macro_daily/<SERIES_ID>.parquet           FRED series with every vintage
     universe/universe.parquet                 the collection list
+    dividends/dividends.parquet               cash dividends since 2016, rewritten nightly
+
+    snapshots/<table>/version=<UTC time>/<table>.parquet
+                                              every change to a table that is rewritten in
+                                                place (bars_1d, universe, dividends), kept and
+                                                never overwritten: what was known when
+    audit/bars_1d/<version>.json              what each bars_1d rewrite changed (pm_pipeline.audit)
 
 `dt` is the US/Eastern trading date (for `earnings`, the snapshot date).
 Timestamps are UTC, millisecond precision (what Athena reads natively). Writes
-of a whole partition or file overwrite it, so every job is safe to re-run.
+of a whole partition or file overwrite it, so every job is safe to re-run; the
+snapshots are the exception, so a past job's input can always be read again.
 """
 
 from __future__ import annotations
 
 import io
-from datetime import date
+import json
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pyarrow as pa
@@ -35,6 +44,11 @@ UNIVERSE = "universe"
 DIVIDENDS = "dividends"
 DIVIDENDS_FILE = "dividends/dividends.parquet"
 QUOTES_DAILY_FILE = "quotes.parquet"
+SNAPSHOTS = "snapshots"
+SNAPSHOT_TABLES = (DAILY, UNIVERSE, DIVIDENDS)   # rewritten in place; the partitioned tables never change
+AUDIT = "audit"
+# columns that change on every write without the data changing
+VOLATILE_COLUMNS = ("ingested_at", "snapshot_date")
 
 TS = pa.timestamp("ms", tz="UTC")
 
@@ -127,6 +141,20 @@ SCHEMAS = {BARS: BARS_SCHEMA, QUOTES: QUOTES_SCHEMA, DAILY: DAILY_SCHEMA,
            DIVIDENDS: DIVIDENDS_SCHEMA}
 
 
+def snapshot_version(written_at: datetime) -> str:
+    """A snapshot's name: the UTC time it was written, e.g. 2026-10-12T110512Z (sorts in time order)."""
+    return written_at.astimezone(UTC).strftime("%Y-%m-%dT%H%M%SZ")
+
+
+def snapshot_key(table: str, version: str) -> str:
+    return f"{SNAPSHOTS}/{table}/version={version}/{table}.parquet"
+
+
+def stable(table: pa.Table) -> pa.Table:
+    """The table without the columns that change on every write (for 'did the data change?')."""
+    return table.drop_columns([c for c in VOLATILE_COLUMNS if c in table.column_names])
+
+
 def partition_prefix(table: str, day: date) -> str:
     return f"{table}/dt={day.isoformat()}/"
 
@@ -180,6 +208,29 @@ class Lake:
                 Bucket=self.bucket,
                 Delete={"Objects": [{"Key": k} for k in keys[i:i + 1000]], "Quiet": True},
             )
+
+    def put_json(self, key: str, obj: Any) -> None:
+        self.s3.put_object(Bucket=self.bucket, Key=key, Body=json.dumps(obj, indent=1, default=str).encode(),
+                           ContentType="application/json")
+
+    def snapshot_versions(self, table: str) -> list[str]:
+        """Every kept version of `table`, oldest first."""
+        out: list[str] = []
+        for page in self.s3.get_paginator("list_objects_v2").paginate(
+            Bucket=self.bucket, Prefix=f"{SNAPSHOTS}/{table}/version=", Delimiter="/"
+        ):
+            out.extend(p["Prefix"].rstrip("/").split("version=")[1] for p in page.get("CommonPrefixes", []))
+        return sorted(out)
+
+    def put_snapshot(self, table: str, data: pa.Table, written_at: datetime) -> str | None:
+        """Keep `data` as a new version of `table`, unless it equals the newest one apart from
+        VOLATILE_COLUMNS. Returns the new version, or None when nothing changed."""
+        versions = self.snapshot_versions(table)
+        if versions and stable(self.get(snapshot_key(table, versions[-1]))).equals(stable(data)):
+            return None
+        version = snapshot_version(written_at)
+        self.put(snapshot_key(table, version), data)
+        return version
 
     def partitions(self, table: str) -> list[date]:
         """Dates with at least one object under `table/dt=...`."""

@@ -95,12 +95,14 @@ class DataPipelineStack(Stack):
             block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
             encryption=s3.BucketEncryption.S3_MANAGED,
             enforce_ssl=True,
-            versioned=True,  # an accidental overwrite stays recoverable for 30 days
+            # an accidental overwrite stays recoverable for a year; the tables rewritten in place
+            # are also kept, version by version and indefinitely, under snapshots/ (pm_pipeline.lake)
+            versioned=True,
             lifecycle_rules=[
                 s3.LifecycleRule(id="athena-results", prefix="athena-results/",
                                  expiration=Duration.days(7)),
                 s3.LifecycleRule(id="old-versions",
-                                 noncurrent_version_expiration=Duration.days(30),
+                                 noncurrent_version_expiration=Duration.days(365),
                                  abort_incomplete_multipart_upload_after=Duration.days(1)),
             ],
             removal_policy=RemovalPolicy.RETAIN,  # the data outlives the stack

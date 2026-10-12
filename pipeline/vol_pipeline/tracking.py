@@ -14,10 +14,30 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from typing import Any
 
 from vol_pipeline import settings
 
 log = logging.getLogger("vol_pipeline")
+
+# table -> the version this process read (core.bq.DataVersion), stamped on every run by context_tags()
+_DATA_VERSIONS: dict[str, Any] = {}
+
+
+def record_data(*sources: Any) -> dict[str, Any]:
+    """Remember which version of each table this job read, from DataFrames (their
+    attrs["data_versions"]) or {table: DataVersion} mappings. Every run started afterwards carries
+    them as tags `data.<table>`, so `--data-as-of <version>` repeats the run on the same data."""
+    for src in sources:
+        found = src.attrs.get("data_versions", {}) if hasattr(src, "attrs") else src
+        _DATA_VERSIONS.update(found or {})
+    if _DATA_VERSIONS:
+        log.info("data: %s", ", ".join(f"{t}@{v.version}" for t, v in sorted(_DATA_VERSIONS.items())))
+    return dict(_DATA_VERSIONS)
+
+
+def data_versions() -> dict[str, Any]:
+    return dict(_DATA_VERSIONS)
 
 
 def setup_logging() -> None:
@@ -44,6 +64,7 @@ def context_tags() -> dict[str, str]:
         tags["cloud_run_execution"] = execution
     if commit := os.environ.get("GIT_COMMIT"):  # baked into the job image at build time
         tags["mlflow.source.git.commit"] = commit
+    tags.update({f"data.{t}": v.version for t, v in _DATA_VERSIONS.items()})
     return tags
 
 

@@ -53,6 +53,7 @@ class MarketData:
     dividends: pd.DataFrame | None = None
     costs: CostModel | None = None
     source: str = "memory"
+    data_versions: dict[str, Any] = field(default_factory=dict)   # table -> core.bq.DataVersion read
     _cache: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
@@ -62,12 +63,18 @@ class MarketData:
         self.sessions = np.sort(self.bars["date"].unique())
 
     @classmethod
-    def from_bigquery(cls, *, start: str | dt.date | None = None, quotes_from: str | None = None) -> MarketData:
+    def from_bigquery(cls, *, start: str | dt.date | None = None, quotes_from: str | None = None,
+                      data_as_of: str | dt.date | None = None) -> MarketData:
+        """Everything the engine reads, as kept on `data_as_of` (core.bq: Versions; None = newest)."""
         from core import bq
 
-        quotes = bq.quotes(start=quotes_from) if quotes_from else bq.quotes()
-        return cls(bars=bq.daily_bars(start=start), universe=bq.universe(), dividends=bq.dividends(),
-                   costs=CostModel.from_quotes(quotes) if len(quotes) else None, source="bigquery")
+        quotes = bq.quotes(start=quotes_from, as_of=data_as_of)
+        frames = [bq.daily_bars(start=start, as_of=data_as_of), bq.universe(as_of=data_as_of),
+                  bq.dividends(as_of=data_as_of), quotes]
+        versions = {t: v for f in frames for t, v in f.attrs.get("data_versions", {}).items()}
+        return cls(bars=frames[0], universe=frames[1], dividends=frames[2],
+                   costs=CostModel.from_quotes(quotes) if len(quotes) else None, source="bigquery",
+                   data_versions=versions)
 
     # ---- derived, computed once ------------------------------------------ #
 

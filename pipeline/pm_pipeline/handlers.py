@@ -30,7 +30,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from pm_pipeline import collectors, fred, lake
+from pm_pipeline import audit, collectors, fred, lake
 from pm_pipeline import dividends as divs
 from pm_pipeline.market import is_regular_session, now_et, parse_ts, weekdays_back
 from pm_pipeline.robinhood import (
@@ -274,7 +274,9 @@ def end_of_day(event: dict | None, context: Any = None) -> dict[str, Any]:
         info["quotes_compacted"] = compact_quotes(d.lake, day)
         per_day[day.isoformat()] = info
 
-    d.lake.put(f"{lake.UNIVERSE}/universe.parquet", _universe_table(d.universe, today))
+    universe = _universe_table(d.universe, today)
+    d.lake.put(f"{lake.UNIVERSE}/universe.parquet", universe)
+    d.lake.put_snapshot(lake.UNIVERSE, universe, now)
     result = {"days": per_day, "calls": client.calls}
     log.info("end_of_day %s", {k: {kk: vv for kk, vv in v.items() if kk != "no_bars"}
                               for k, v in per_day.items()})
@@ -320,6 +322,11 @@ class DailyBarsNotPublishedError(RuntimeError):
     """Robinhood has not published the last session's daily bar yet."""
 
 
+class HistoryChangedError(RuntimeError):
+    """A rewrite of bars_1d changed or removed past bars (not a split): raised after saving, so the
+    alarm fires. The previous version stays readable in snapshots/bars_1d/."""
+
+
 def daily_history(event: dict | None, context: Any = None) -> dict[str, Any]:
     """Rewrite bars_1d (official daily bars since 2016, split-adjusted as of
     today) and write today's earnings-dates snapshot.
@@ -350,12 +357,15 @@ def daily_history(event: dict | None, context: Any = None) -> dict[str, Any]:
     spy_dates = [x for s, x in zip(daily.column("symbol").to_pylist(),
                                    daily.column("date").to_pylist(), strict=True) if s == "SPY"]
     latest = max(spy_dates) if spy_dates else None
-    if d.lake.exists(lake.DAILY_FILE):
-        prev = d.lake.get(lake.DAILY_FILE, columns=["symbol"]).num_rows
-        if daily.num_rows < MAX_DAILY_SHRINK * prev:
-            raise RuntimeError(f"bars_1d would shrink from {prev:,} to {daily.num_rows:,} rows "
-                               f"(missing: {empty + ix_missing}); kept the previous file")
+    prev = lake.conform(d.lake.get(lake.DAILY_FILE), lake.DAILY_SCHEMA) if d.lake.exists(lake.DAILY_FILE) else None
+    if prev is not None and daily.num_rows < MAX_DAILY_SHRINK * prev.num_rows:
+        raise RuntimeError(f"bars_1d would shrink from {prev.num_rows:,} to {daily.num_rows:,} rows "
+                           f"(missing: {empty + ix_missing}); kept the previous file")
     daily_bytes = d.lake.put(lake.DAILY_FILE, daily)
+    version = d.lake.put_snapshot(lake.DAILY, daily, now)
+    changes = audit.diff_daily(prev, daily) if prev is not None else None
+    if changes is not None and version is not None:
+        d.lake.put_json(f"{lake.AUDIT}/{lake.DAILY}/{version}.json", changes)
 
     stocks = [i.symbol for i in d.universe if i.asset_class == "stock"]
     earnings = collectors.fetch_earnings_calendar(client, set(stocks), today, now)
@@ -373,8 +383,13 @@ def daily_history(event: dict | None, context: Any = None) -> dict[str, Any]:
         "earnings_key": ekey, "calls": client.calls,
         "last_session": session.isoformat(),
         "latest_daily_bar": latest.isoformat() if latest else None,
+        "snapshot": version, "changes": audit.summary(changes) if changes else None,
     }
     log.info("daily_history %s", result)
+    if changes is not None and audit.needs_attention(changes):
+        raise HistoryChangedError(
+            f"bars_1d history changed: {audit.summary(changes)}. Saved anyway; the previous version "
+            f"is in {lake.SNAPSHOTS}/{lake.DAILY}/, details in {lake.AUDIT}/{lake.DAILY}/{version}.json")
     if latest is not None and latest < session:
         raise DailyBarsNotPublishedError(
             f"daily bar for {session} not published yet (latest is {latest}); "
@@ -418,6 +433,7 @@ def dividends(event: dict | None, context: Any = None) -> dict[str, Any]:
         carried = keep.num_rows
         table = pa.concat_tables([table, keep])
     size = d.lake.put(lake.DIVIDENDS_FILE, table)
+    d.lake.put_snapshot(lake.DIVIDENDS, table, now)
     result = {"rows": table.num_rows, "bytes": size, "symbols": len(symbols),
               "with_dividends": len(set(table.column("symbol").to_pylist())),
               "failed": failed, "carried_over": carried}

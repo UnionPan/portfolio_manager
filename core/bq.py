@@ -1,6 +1,7 @@
 """Read the GCP side of the platform from BigQuery.
 
     bq.daily_bars(start="2026-01-01")   # official daily bars (pm_lake.bars_1d), no indexes
+    bq.daily_bars(as_of="2026-10-12")   # ... exactly as kept on that day (see Versions below)
     bq.universe()                        # the trading universe catalog (pm_lake.universe)
     bq.forecasts()                       # published vol forecasts (pm_ml.forecasts)
     bq.backtest()                        # latest walk-forward predictions (pm_ml.backtest)
@@ -10,7 +11,16 @@
     bq.quotes(start="2026-09-28")        # 5-minute bid/ask snapshots (for trading costs)
 
 pm_lake mirrors the AWS lake daily; pm_ml holds what the ML jobs publish
-(pipeline/vol_pipeline). Credentials are Application Default Credentials: on
+(pipeline/vol_pipeline).
+
+Versions. The tables rewritten in place (bars_1d, universe, dividends) keep every
+version under snapshots/ (pm_pipeline.lake), queryable as pm_lake.<table>_versions.
+Each reader takes `as_of`: a date reads the newest version written on or before that
+day (UTC), an exact version such as "2026-10-12T110512Z" reads that one, and None reads
+the newest. The append-only tables (earnings, quotes) are read up to that day's
+partition. Every returned DataFrame carries what it read in
+`df.attrs["data_versions"]` ({table: DataVersion}), which the ML jobs record in MLflow,
+so any run can be repeated on exactly its data. Credentials are Application Default Credentials: on
 a laptop, .env points GOOGLE_APPLICATION_CREDENTIALS at the personal-account
 credential file; on Cloud Run, the job's service account.
 """
@@ -19,6 +29,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -30,6 +41,7 @@ DEFAULT_PROJECT = "portfolio-manager-lake"
 LAKE = "pm_lake"
 ML = "pm_ml"
 BAR_COLUMNS = ["symbol", "date", "open", "high", "low", "close", "volume"]
+VERSIONED = ("bars_1d", "universe", "dividends")   # pm_pipeline.lake.SNAPSHOT_TABLES
 
 
 class BigQueryError(RuntimeError):
@@ -75,31 +87,103 @@ def query(sql: str, params: dict[str, Any] | None = None) -> pd.DataFrame:
                             f"belong to an account with access to project {project()}.") from exc
 
 
+# ---- versions ------------------------------------------------------------ #
+
+
+@dataclass(frozen=True)
+class DataVersion:
+    """What a read used: for a versioned table the kept version (its UTC write time), or "live"
+    when none has been kept yet; for an append-only table "dt<=<day>", the last partition read."""
+
+    table: str
+    version: str
+    uri: str
+
+
+def mirror_bucket() -> str:
+    return f"{project()}-mirror"
+
+
+def _bound(as_of: str | dt.date | None) -> str:
+    """The newest version name allowed: versions are UTC write times (2026-10-12T110512Z), so a
+    date admits any time that day and an exact version admits itself."""
+    if as_of is None:
+        return "9999"
+    text = str(as_of)
+    return text if "T" in text else f"{pd.Timestamp(text).date().isoformat()}T999999Z"
+
+
+def _day(as_of: str | dt.date | None) -> str:
+    """The last partition day an append-only read includes (today when as_of is None)."""
+    return (dt.datetime.now(dt.UTC).date() if as_of is None else pd.Timestamp(str(as_of)[:10]).date()).isoformat()
+
+
+def versions(table: str) -> list[str]:
+    """Every kept version of a table rewritten in place, oldest first."""
+    from google.auth import exceptions as aexc
+    from google.cloud import storage
+
+    try:
+        blobs = storage.Client(project=project()).list_blobs(
+            mirror_bucket(), prefix=f"snapshots/{table}/version=", delimiter="/")
+        list(blobs)  # the folder names arrive as the listing is consumed
+    except (aexc.DefaultCredentialsError, aexc.RefreshError) as exc:
+        raise BigQueryError(f"no usable Google credentials ({exc}); see core/bq.py") from exc
+    return sorted(p.rstrip("/").split("version=")[1] for p in blobs.prefixes)
+
+
+def resolve(table: str, as_of: str | dt.date | None = None) -> DataVersion:
+    """The version of `table` a read as of `as_of` uses (see the module docstring)."""
+    bound = _bound(as_of)
+    kept = [v for v in versions(table) if v <= bound]
+    if kept:
+        return DataVersion(table, kept[-1], f"gs://{mirror_bucket()}/snapshots/{table}/version={kept[-1]}/")
+    if as_of is not None:
+        raise BigQueryError(f"no version of {table} was kept on or before {as_of}")
+    return DataVersion(table, "live", f"gs://{mirror_bucket()}/{table}/")  # before the first kept version
+
+
+def _source(v: DataVersion, params: dict[str, Any]) -> str:
+    """FROM-clause source for a resolved version: one partition of <table>_versions, or the live table."""
+    if v.version == "live":
+        return f"`{{project}}.{LAKE}.{v.table}`"
+    params[f"v_{v.table}"] = v.version
+    return f"(SELECT * EXCEPT (version) FROM `{{project}}.{LAKE}.{v.table}_versions` WHERE version = @v_{v.table})"
+
+
+def _with_versions(df: pd.DataFrame, *read: DataVersion) -> pd.DataFrame:
+    df.attrs["data_versions"] = {v.table: v for v in read}
+    return df
+
+
 def _dates(df: pd.DataFrame, *cols: str) -> pd.DataFrame:
     for c in cols:
         df[c] = pd.to_datetime(df[c]).astype("datetime64[ns]")
     return df
 
 
-def daily_bars(*, start: str | dt.date | None = None) -> pd.DataFrame:
+def daily_bars(*, start: str | dt.date | None = None, as_of: str | dt.date | None = None) -> pd.DataFrame:
     """Official daily bars for every non-index symbol, sorted by symbol and date, from each
     symbol's history_start (universe catalog: SPACs before their merger are dropped)."""
-    where, params = "b.asset_class != 'index' AND (u.history_start IS NULL OR b.date >= u.history_start)", {}
+    bars, uni = resolve("bars_1d", as_of), resolve("universe", as_of)
+    params: dict[str, Any] = {}
+    where = "b.asset_class != 'index' AND (u.history_start IS NULL OR b.date >= u.history_start)"
     if start is not None:
         where += " AND b.date >= @start"
         params["start"] = pd.Timestamp(start).date()
     cols = ", ".join(f"b.{c}" for c in BAR_COLUMNS)
-    df = query(f"SELECT {cols} FROM `{{project}}.{LAKE}.bars_1d` b "
-               f"LEFT JOIN `{{project}}.{LAKE}.universe` u USING (symbol) WHERE {where}", params)
-    return _dates(df, "date").sort_values(["symbol", "date"]).reset_index(drop=True)
+    df = query(f"SELECT {cols} FROM {_source(bars, params)} b "
+               f"LEFT JOIN {_source(uni, params)} u USING (symbol) WHERE {where}", params)
+    return _with_versions(_dates(df, "date").sort_values(["symbol", "date"]).reset_index(drop=True), bars, uni)
 
 
-def universe() -> pd.DataFrame:
+def universe(*, as_of: str | dt.date | None = None) -> pd.DataFrame:
     """symbol, name, sector, asset_class, history_start: the collection universe."""
-    df = query(f"SELECT symbol, name, sector, asset_class, history_start FROM `{{project}}.{LAKE}.universe` "
-               "ORDER BY symbol")
+    v, params = resolve("universe", as_of), {}
+    df = query(f"SELECT symbol, name, sector, asset_class, history_start FROM {_source(v, params)} "
+               "ORDER BY symbol", params)
     df["history_start"] = pd.to_datetime(df["history_start"])
-    return df
+    return _with_versions(df, v)
 
 
 def forecasts(*, start: str | dt.date | None = None) -> pd.DataFrame:
@@ -159,25 +243,31 @@ def risk_scores(*, start: str | dt.date | None = None, horizon: int | None = Non
     return _dates(df, "as_of").sort_values(["horizon", "as_of", "portfolio", "k"]).reset_index(drop=True)
 
 
-def earnings_events() -> pd.DataFrame:
+def earnings_events(*, as_of: str | dt.date | None = None) -> pd.DataFrame:
     """symbol, report_date, timing ('am' before the open, 'pm' after the close) for every report
-    seen in any earnings snapshot."""
+    seen in any earnings snapshot taken on or before `as_of` (today by default)."""
+    day = _day(as_of)
     df = query(f"SELECT DISTINCT symbol, report_date, timing FROM `{{project}}.{LAKE}.earnings` "
-               "WHERE report_date IS NOT NULL")
-    return _dates(df, "report_date").sort_values(["symbol", "report_date"]).reset_index(drop=True)
+               "WHERE report_date IS NOT NULL AND dt <= @day", {"day": day})
+    df = _dates(df, "report_date").sort_values(["symbol", "report_date"]).reset_index(drop=True)
+    return _with_versions(df, DataVersion("earnings", f"dt<={day}", f"gs://{mirror_bucket()}/earnings/"))
 
 
-def dividends() -> pd.DataFrame:
+def dividends(*, as_of: str | dt.date | None = None) -> pd.DataFrame:
     """Cash dividends: symbol, ex_date, amount per share on today's share basis (like bars_1d)."""
-    df = _empty_if_no_files(f"SELECT symbol, ex_date, amount FROM `{{project}}.{LAKE}.dividends`",
-                            ["symbol", "ex_date", "amount"])
-    return _dates(df, "ex_date").sort_values(["symbol", "ex_date"]).reset_index(drop=True)
+    v, params = resolve("dividends", as_of), {}
+    df = _empty_if_no_files(f"SELECT symbol, ex_date, amount FROM {_source(v, params)}",
+                            ["symbol", "ex_date", "amount"], params)
+    return _with_versions(_dates(df, "ex_date").sort_values(["symbol", "ex_date"]).reset_index(drop=True), v)
 
 
-def quotes(*, start: str | dt.date | None = None) -> pd.DataFrame:
-    """5-minute bid/ask snapshots: symbol, snapshot_ts, bid, ask (dt partitions from `start`)."""
-    where, params = "TRUE", {}
+def quotes(*, start: str | dt.date | None = None, as_of: str | dt.date | None = None) -> pd.DataFrame:
+    """5-minute bid/ask snapshots: symbol, snapshot_ts, bid, ask (dt partitions from `start` through
+    `as_of`, today by default)."""
+    day = _day(as_of)
+    where, params = "dt <= @day", {"day": day}
     if start is not None:
-        where = "dt >= @start"
+        where += " AND dt >= @start"
         params["start"] = str(pd.Timestamp(start).date())
-    return query(f"SELECT symbol, snapshot_ts, bid, ask FROM `{{project}}.{LAKE}.quotes` WHERE {where}", params)
+    df = query(f"SELECT symbol, snapshot_ts, bid, ask FROM `{{project}}.{LAKE}.quotes` WHERE {where}", params)
+    return _with_versions(df, DataVersion("quotes", f"dt<={day}", f"gs://{mirror_bucket()}/quotes/"))

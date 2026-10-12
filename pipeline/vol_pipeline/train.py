@@ -180,7 +180,9 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, horizon: int = settings.
             "earnings_events": 0 if events is None else len(events),
         })
         if dataset_source:
-            mlflow.log_input(mlflow.data.from_pandas(daily, source=dataset_source, name="bars_1d"),
+            bars = tracking.data_versions().get("bars_1d")
+            name = f"bars_1d@{bars.version}" if bars else "bars_1d"
+            mlflow.log_input(mlflow.data.from_pandas(daily, source=dataset_source, name=name),
                              context="training")
 
         wide, seconds = walk_forward_all(ds, sectors, eval_start)
@@ -356,6 +358,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="comma-separated holding horizons in sessions")
     ap.add_argument("--eval-start", default=settings.EVAL_START)
     ap.add_argument("--no-register", action="store_true")
+    ap.add_argument("--data-as-of", default=None,
+                    help="read the data kept on this day, or this exact version (e.g. 2026-10-12T110512Z), to repeat a past run; see the run's data.* tags")
     ap.add_argument("--backtest-dir", default=settings.BACKTEST_DIR,
                     help="where to publish the walk-forward predictions ('' to skip)")
     args = ap.parse_args(argv)
@@ -363,15 +367,17 @@ def main(argv: list[str] | None = None) -> None:
     tracking.setup_logging()
     tracking.load_dotenv()
     tracking.connect()
-    daily = data.daily_bars(source=args.source)
-    universe = data.universe(source=args.source)
+    daily = data.daily_bars(source=args.source, as_of=args.data_as_of)
+    universe = data.universe(source=args.source, as_of=args.data_as_of)
     log.info("loaded %d daily bars for %d symbols (%s)", len(daily), daily["symbol"].nunique(), args.source)
     try:
-        events = data.earnings_events(source=args.source)
+        events = data.earnings_events(source=args.source, as_of=args.data_as_of)
     except Exception as exc:  # the evaluation still runs, just without earnings slices
         log.warning("no earnings calendar (%s); skipping earnings slices", exc)
         events = None
-    source = f"gs://{settings.PROJECT}-mirror/bars_1d/" if args.source == "bigquery" else None
+    tracking.record_data(daily, universe, *([events] if events is not None else []))
+    bars = tracking.data_versions().get("bars_1d")
+    source = bars.uri if args.source == "bigquery" and bars else None
     failed = {}
     for horizon in (int(h) for h in args.horizons.split(",")):
         try:
