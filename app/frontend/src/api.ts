@@ -40,8 +40,11 @@ function demo<T>(data: T): Promise<T> {
   return new Promise((resolve) => setTimeout(() => resolve(data), 150));
 }
 
+const STALE_API = "the API server doesn't have this yet: restart it so it matches the page (portfolio-manager start)";
+
 async function getJSON<T>(path: string): Promise<T> {
   const res = await fetch(path);
+  if (res.status === 404) throw new Error(STALE_API);
   if (!res.ok) {
     const detail = await res.json().catch(() => ({}));
     throw new Error((detail as { detail?: string }).detail ?? `${res.status} ${res.statusText}`);

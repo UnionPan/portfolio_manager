@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api } from "../api";
 import { useAsync } from "../useAsync";
 import Account from "./Account";
+import { CardBoundary } from "./ErrorBoundary";
 import Frontier from "./Frontier";
 import Positions from "./Positions";
 import Risk from "./Risk";
@@ -16,18 +17,22 @@ export default function Overview({ version, onSynced }: { version: number; onSyn
   const risk = useAsync(() => api.bookRisk(horizon), [version, horizon]);
   return (
     <div className="panel-grid">
-      <div><Frontier key={version} /></div>
+      <div><CardBoundary title="Efficient frontier"><Frontier key={version} /></CardBoundary></div>
       <div>
         {holdings.loading && <div className="panel"><div className="spinner">Loading the account…</div></div>}
         {holdings.error && <div className="panel"><h2>Account</h2><div className="error">{holdings.error}</div></div>}
         {holdings.data && (
-          <Account data={holdings.data} sync={sync.data} onSynced={onSynced} />
+          <CardBoundary title="Account"><Account data={holdings.data} sync={sync.data} onSynced={onSynced} /></CardBoundary>
         )}
-        <Risk data={risk.data} error={risk.error} loading={risk.loading} value={holdings.data?.market_value ?? null}
-              horizon={horizon} onHorizon={setHorizon} />
+        <CardBoundary title="Risk">
+          <Risk data={risk.data} error={risk.error} loading={risk.loading} value={holdings.data?.market_value ?? null}
+                horizon={horizon} onHorizon={setHorizon} />
+        </CardBoundary>
       </div>
       {holdings.data && (
-        <div className="span-2"><Positions data={holdings.data} risk={risk.data} riskError={risk.error} /></div>
+        <div className="span-2">
+          <CardBoundary title="Positions"><Positions data={holdings.data} risk={risk.data} riskError={risk.error} /></CardBoundary>
+        </div>
       )}
     </div>
   );

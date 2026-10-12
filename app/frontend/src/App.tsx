@@ -4,6 +4,7 @@ import { api, DEMO_MODE } from "./api";
 import AgentTab from "./components/AgentTab";
 import ConsoleDrawer from "./components/ConsoleDrawer";
 import OptimizerTab from "./components/OptimizerTab";
+import ErrorBoundary, { CardBoundary } from "./components/ErrorBoundary";
 import Overview from "./components/Overview";
 import Tape from "./components/Tape";
 import VolTab from "./components/VolTab";
@@ -62,7 +63,9 @@ export default function App() {
           </div>
         </div>
         <hr className="masthead-rule" />
-        <Tape key={positionsVersion} />
+        <ErrorBoundary fallback={(msg) => <div className="tape"><span className="error">Tape failed: {msg}</span></div>}>
+          <Tape key={positionsVersion} />
+        </ErrorBoundary>
       </header>
 
       <nav className="tabs">
@@ -95,8 +98,8 @@ export default function App() {
       {section === "overview" && (
         <Overview version={positionsVersion} onSynced={() => setPositionsVersion((v) => v + 1)} />
       )}
-      {section === "volatility" && <VolTab />}
-      {section === "optimizer" && <OptimizerTab />}
+      {section === "volatility" && <CardBoundary title="Volatility"><VolTab /></CardBoundary>}
+      {section === "optimizer" && <CardBoundary title="Optimizer"><OptimizerTab /></CardBoundary>}
       {section === "research" && (
         <AgentTab
           title="Research agent"

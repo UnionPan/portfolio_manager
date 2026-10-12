@@ -28,3 +28,23 @@ export default class ErrorBoundary extends Component<Props, State> {
     return this.props.children;
   }
 }
+
+/** A card that fails alone: its title and the error, the rest of the page keeps working. */
+export function CardBoundary({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <ErrorBoundary
+      fallback={(msg) => (
+        <div className="panel">
+          <h2>{title}</h2>
+          <p className="error">This card failed to render: {msg}</p>
+          <p className="chart-note">
+            If the code was just updated, restart the API server so it matches the page
+            (<code>portfolio-manager start</code>).
+          </p>
+        </div>
+      )}
+    >
+      {children}
+    </ErrorBoundary>
+  );
+}
