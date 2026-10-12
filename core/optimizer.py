@@ -379,6 +379,7 @@ class PortfolioOptimizer:
         self,
         n_points: int = 50,
         constraints: Constraints | None = None,
+        dense_at_min: bool = False,
     ) -> pd.DataFrame:
         """Trace the efficient frontier.
 
@@ -392,6 +393,9 @@ class PortfolioOptimizer:
         Endpoints of the frontier are the min-variance portfolio and the
         max-return portfolio (the highest-mu asset, or 100% in the highest-mu
         feasible combination).
+
+        Target returns are evenly spaced, or with `dense_at_min` packed toward the
+        min-variance end (quadratically), where the curve bends the most.
         """
         c = constraints or Constraints()
         # Lower end: minimum-variance portfolio
@@ -406,7 +410,8 @@ class PortfolioOptimizer:
         r_max = float(self.mu.values @ w_maxret.values)
 
         rows = []
-        targets = np.linspace(r_min, r_max, n_points)
+        steps = np.linspace(0.0, 1.0, n_points)
+        targets = r_min + (r_max - r_min) * (steps**2 if dense_at_min else steps)
         for i, target in enumerate(targets):
             is_top_corner = i == len(targets) - 1
             if is_top_corner:

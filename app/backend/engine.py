@@ -347,7 +347,7 @@ def register(app: FastAPI, data: EngineData, weights: Callable[[], dict[str, flo
     def frontier_endpoint(returns: fr.Returns = "momentum", risk: fr.Risk = "forecast",
                           lookback: int = Query(252, ge=21, le=2520), max_weight: float = Query(1.0, gt=0, le=1),
                           rf: float | None = Query(None, ge=-0.05, le=0.25),
-                          points: int = Query(25, ge=5, le=60)) -> dict[str, Any]:
+                          points: int = Query(80, ge=5, le=150)) -> dict[str, Any]:
         loaded = _loaded_or_503(data)
         w = book()
         if rf is None:

@@ -76,7 +76,7 @@ export const api = {
     DEMO_MODE ? demo(demoRisk) : getJSON<RiskSummary>(`/api/risk?lookback_days=${lookbackDays}`),
   frontier: (p: FrontierParams) => {
     const q = new URLSearchParams({ returns: p.returns, risk: p.risk, lookback: String(p.lookback),
-                                    max_weight: String(p.max_weight), points: "25" });
+                                    max_weight: String(p.max_weight), points: "80" });
     if (p.rf != null) q.set("rf", String(p.rf));
     return DEMO_MODE ? demo(demoFrontier) : getJSON<Frontier>(`/api/frontier?${q}`);
   },

@@ -108,6 +108,7 @@ export const demoFrontier: Frontier = {
   rf: 0.042,
   rf_source: "3-month T-bill (FRED DGS3MO), 2026-07-01",
   max_weight: 1,
+  n_names: 7,
   frontier: frontierCurve.map(([vol, ret]) => ({ vol, ret })),
   min_variance: { vol: 0.11, ret: 0.065 },
   max_sharpe: { vol: 0.182, ret: 0.175, sharpe: 0.73 },

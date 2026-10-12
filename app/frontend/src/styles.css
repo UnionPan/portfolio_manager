@@ -449,7 +449,8 @@ button.ghost:disabled { opacity: 0.5; cursor: progress; }
 .fr-rate input { width: 58px; font-family: var(--font-mono); font-size: 12px; padding: 3px 6px; border: 1px solid var(--rule-dark);
   border-radius: 2px; background: var(--panel); color: var(--ink); text-align: right; }
 .fr-rate input::placeholder { color: var(--muted); }
-.fr-busy { opacity: 0.6; transition: opacity 0.15s; }
+.ov-frontier .chart-terminal { transition: opacity 0.15s; }
+.fr-busy { opacity: 0.6; transition-delay: 0.35s; }   /* fade only if an answer is slow, not on every slider step */
 
 /* sector pie (Allocation.tsx) */
 .alloc { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; margin-top: 14px; }

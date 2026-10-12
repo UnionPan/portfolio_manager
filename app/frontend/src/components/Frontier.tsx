@@ -70,7 +70,6 @@ function RateInput({ label, value, auto, onChange, title }: {
 /** The efficient frontier of the names you hold, from the engine's forecasts, with your account on it. */
 export default function Frontier() {
   const [params, setParams] = useState<FrontierParams>(readParams);
-  const [cap, setCap] = useState(params.max_weight);       // the slider moves freely; requests follow on release
   const [data, setData] = useState<FrontierData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(true);
@@ -90,7 +89,7 @@ export default function Frontier() {
         .then((d) => { if (live) { setData(d); setError(null); } })
         .catch((e: Error) => { if (live) setError(e.message); })
         .finally(() => { if (live) setBusy(false); });
-    }, 250);
+    }, 90);           // coalesce a drag of the slider into a few requests; stale answers are dropped
     return () => { live = false; window.clearTimeout(timer); };
   }, [params]);
 
@@ -120,10 +119,9 @@ export default function Frontier() {
         </div>
         <label className="fr-cap" title="The most any one name may hold, as a share of the portfolio">
           <span className="fr-label">Max per name</span>
-          <input type="range" min={0.05} max={1} step={0.05} value={cap}
-                 onChange={(e) => setCap(Number(e.target.value))}
-                 onPointerUp={() => set({ max_weight: cap })} onKeyUp={() => set({ max_weight: cap })} />
-          <span className="fr-cap-value">{pct(cap)}</span>
+          <input type="range" min={data ? Math.ceil(100 / data.n_names) / 100 : 0.05} max={1} step={0.01} value={params.max_weight}
+                 onChange={(e) => set({ max_weight: Number(e.target.value) })} />
+          <span className="fr-cap-value">{pct(params.max_weight)}</span>
         </label>
       </div>
       <div className="fr-row">
@@ -135,8 +133,7 @@ export default function Frontier() {
   );
 
   const body = (() => {
-    if (error) return <div className="error">{error}</div>;
-    if (!data) return <div className="spinner">Tracing the efficient frontier…</div>;
+    if (!data) return error ? <div className="error">{error}</div> : <div className="spinner">Tracing the efficient frontier…</div>;
     const toPts = (xs: { vol: number; ret: number }[]) => xs.map((p) => ({ vol: p.vol * 100, ret: p.ret * 100 }));
     const curve = toPts(data.frontier);
     const cml = data.cml ? data.cml.line.map(([v, r]) => ({ vol: v * 100, ret: r * 100 })) : [];
@@ -148,10 +145,12 @@ export default function Frontier() {
     const allRet = [...curve, ...account, ...cml].map((p) => p.ret);
     const xTicks = ticks(0, Math.max(...allVol));
     const yTicks = ticks(Math.min(0, ...allRet), Math.max(...allRet));
-    const label = (fill: string) => (
+    // each label on its own side of its dot, so neighbours don't overprint
+    const label = (fill: string, side: "right" | "above-left" | "below" = "right") => (
       <LabelList dataKey="label" content={(p: unknown) => {
         const { x, y, value } = p as { x: number; y: number; value: string };
-        return <text x={x + 12} y={y + 4} fill={fill} fontSize={10} fontFamily={MONO} style={{ whiteSpace: "pre" }}>{value}</text>;
+        const [dx, dy, anchor]: [number, number, "start" | "end"] = side === "above-left" ? [-8, -10, "end"] : side === "below" ? [8, 18, "start"] : [12, 4, "start"];
+        return <text x={x + dx} y={y + dy} textAnchor={anchor} fill={fill} fontSize={10} fontFamily={MONO}>{value}</text>;
       }} />
     );
     return (
@@ -177,11 +176,11 @@ export default function Frontier() {
             )}
             <Scatter data={curve} name="frontier" line={{ stroke: COL_FRONTIER, strokeWidth: 1.8 }} shape={() => <g />} isAnimationActive={false} />
             <Scatter data={minVar} name="min variance" fill={COL_MARKER} isAnimationActive={false}>{label(COL_MARKER)}</Scatter>
-            {tangent.length > 0 && <Scatter data={tangent} name="max Sharpe" fill={COL_MARKER} isAnimationActive={false}>{label(COL_MARKER)}</Scatter>}
+            {tangent.length > 0 && <Scatter data={tangent} name="max Sharpe" fill={COL_MARKER} isAnimationActive={false}>{label(COL_MARKER, "above-left")}</Scatter>}
             {mix.length > 0 && (
               <Scatter data={mix} name="your mix" isAnimationActive={false}
                        shape={(p: unknown) => { const { cx, cy } = p as { cx: number; cy: number }; return <circle cx={cx} cy={cy} r={5} fill="none" stroke={COL_ACCOUNT} strokeWidth={1.6} />; }}>
-                {label(COL_ACCOUNT)}
+                {label(COL_ACCOUNT, "below")}
               </Scatter>
             )}
             <Scatter data={account} name="your account" fill={COL_ACCOUNT} isAnimationActive={false}>{label(COL_ACCOUNT)}</Scatter>
@@ -196,6 +195,7 @@ export default function Frontier() {
     <div className="panel ov-frontier">
       <h2>Efficient frontier · your names</h2>
       {controls}
+      {error && data && <p className="error">{error} (showing the last frontier)</p>}
       {body}
       {data && (
         <p className="chart-note">

@@ -350,3 +350,13 @@ def test_resampled_frontier_rejects_too_few_obs(panel: pd.DataFrame) -> None:
     opt = PortfolioOptimizer(panel)
     with pytest.raises(ValueError, match="must exceed"):
         resampled_frontier(opt.mu, opt.cov, n_obs=2, n_points=4, n_resamples=2)
+
+
+def test_frontier_can_pack_points_toward_the_min_variance_end() -> None:
+    rng = np.random.default_rng(5)
+    rets = pd.DataFrame(rng.normal(0.0005, 0.01, (300, 4)) + np.array([0, 0.0003, 0.0006, 0.0009]), columns=list("ABCD"))
+    opt = PortfolioOptimizer(rets)
+    even = opt.efficient_frontier(n_points=11)["target_return"].to_numpy()
+    dense = opt.efficient_frontier(n_points=11, dense_at_min=True)["target_return"].to_numpy()
+    assert dense[0] == pytest.approx(even[0]) and dense[-1] == pytest.approx(even[-1])   # same ends
+    assert np.diff(dense)[0] < np.diff(even)[0] < np.diff(dense)[-1]                     # closer at the bottom

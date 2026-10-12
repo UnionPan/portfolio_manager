@@ -81,6 +81,7 @@ export interface Frontier {
   rf: number;
   rf_source: string;
   max_weight: number;
+  n_names: number;           // names modeled: a cap below 1 / n_names can't hold a fully invested book
   frontier: { vol: number; ret: number }[];
   min_variance: FrontierPortfolio;
   max_sharpe: FrontierPortfolio | null;

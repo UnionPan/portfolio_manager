@@ -44,7 +44,7 @@ def _point(w: pd.Series, mu: pd.Series, cov: pd.DataFrame, cash_return: float = 
 
 
 def frontier(engine: Any, weights: dict[str, float], *, returns: Returns = "momentum", risk: Risk = "forecast",
-             lookback: int = 252, max_weight: float = 1.0, rf: float = 0.04, n_points: int = 25) -> dict[str, Any]:
+             lookback: int = 252, max_weight: float = 1.0, rf: float = 0.04, n_points: int = 80) -> dict[str, Any]:
     book = pd.Series({k: v for k, v in weights.items() if k != "CASH" and abs(v) > 1e-9}, dtype=float)
     vol_model, corr_model = RISK_MODELS[risk]
     spec = PortfolioSpec(universe=Universe(held_only=True), horizon=HORIZON, vol_model=vol_model,
@@ -63,7 +63,7 @@ def frontier(engine: Any, weights: dict[str, float], *, returns: Returns = "mome
 
     opt = PortfolioOptimizer.from_moments(mu, cov)
     limits = Constraints(long_only=True, weight_bounds=(0.0, max_weight))
-    curve = opt.efficient_frontier(n_points=n_points, constraints=limits)
+    curve = opt.efficient_frontier(n_points=n_points, constraints=limits, dense_at_min=True)
     min_var = opt.min_variance(constraints=limits)
     try:
         tangent = opt.max_sharpe(rf=rf, constraints=limits)
@@ -77,7 +77,7 @@ def frontier(engine: Any, weights: dict[str, float], *, returns: Returns = "mome
 
     out: dict[str, Any] = {
         "as_of": str(inputs.t.date()), "horizon": HORIZON, "returns": returns, "risk": risk,
-        "lookback": lookback, "max_weight": max_weight, "rf": rf,
+        "lookback": lookback, "max_weight": max_weight, "rf": rf, "n_names": len(names),
         "frontier": [{"vol": float(r.achieved_vol), "ret": float(r.achieved_return)} for r in curve.itertuples()],
         "min_variance": {**_point(min_var, mu, cov), "weights": _weights(min_var)},
         "max_sharpe": None, "cml": None,
