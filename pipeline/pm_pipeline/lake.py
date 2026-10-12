@@ -151,8 +151,10 @@ def snapshot_key(table: str, version: str) -> str:
 
 
 def stable(table: pa.Table) -> pa.Table:
-    """The table without the columns that change on every write (for 'did the data change?')."""
-    return table.drop_columns([c for c in VOLATILE_COLUMNS if c in table.column_names])
+    """The table in a canonical form for 'did the data change?': without the columns that change
+    on every write, rows sorted (the collectors' batches arrive in varying order)."""
+    kept = table.drop_columns([c for c in VOLATILE_COLUMNS if c in table.column_names])
+    return kept.sort_by([(c, "ascending") for c in kept.column_names])
 
 
 def partition_prefix(table: str, day: date) -> str:

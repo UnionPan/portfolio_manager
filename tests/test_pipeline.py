@@ -737,13 +737,15 @@ def test_diff_daily_sorts_changes_by_kind(monkeypatch: pytest.MonkeyPatch) -> No
     assert not audit.needs_attention(quiet) and quiet["added"] == 1
 
 
-def test_daily_history_keeps_a_version_only_when_the_data_changed(pipeline) -> None:
+def test_daily_history_keeps_a_version_only_when_the_data_changed(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
     lk = pipeline["deps"].lake
     first = handlers.daily_history({})["snapshot"]
     assert first == "2026-09-28T150000Z" and lk.snapshot_versions(lake.DAILY) == [first]
     assert lk.get(lake.snapshot_key(lake.DAILY, first)).num_rows == 5
 
-    pipeline["now"]["t"] += timedelta(hours=1)          # same bars, new ingested_at: nothing to keep
+    pipeline["now"]["t"] += timedelta(hours=1)          # same bars, new ingested_at, other row order
+    original = collectors.fetch_daily_bars
+    monkeypatch.setattr(collectors, "fetch_daily_bars", lambda *a, **k: (lambda r: (r[0][::-1], r[1]))(original(*a, **k)))
     out = handlers.daily_history({})
     assert out["snapshot"] is None and out["changes"] == "0 rows added"
     assert lk.snapshot_versions(lake.DAILY) == [first]

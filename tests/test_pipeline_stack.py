@@ -147,6 +147,11 @@ def test_gcp_mirror_role_is_read_only_and_trusts_one_google_identity(template: T
             for st in pol["Properties"]["PolicyDocument"]["Statement"]:
                 actions.update(st["Action"] if isinstance(st["Action"], list) else [st["Action"]])
     assert actions == {"s3:ListBucket", "s3:GetBucketLocation", "s3:GetObject"}
+    # it can read everything the mirror copies (pipeline/gcp/main.tf: the tables and snapshots/)
+    readable = json.dumps([p["Properties"]["PolicyDocument"] for p in template.find_resources("AWS::IAM::Policy").values()
+                           if any(r.get("Ref") == role_id for r in p["Properties"]["Roles"])])
+    for prefix in ("bars_1d", "universe", "dividends", "snapshots"):
+        assert f"/{prefix}/*" in readable
 
 
 def test_lambda_bundle_holds_only_the_collectors(tmp_path: Path) -> None:

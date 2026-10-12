@@ -365,7 +365,7 @@ class DataPipelineStack(Stack):
                 actions=["s3:ListBucket", "s3:GetBucketLocation"], resources=[bucket.bucket_arn]))
             transfer_role.add_to_policy(iam.PolicyStatement(
                 actions=["s3:GetObject"],
-                resources=[f"{bucket.bucket_arn}/{t}/*" for t in MIRRORED_TABLES]))
+                resources=[f"{bucket.bucket_arn}/{t}/*" for t in (*MIRRORED_TABLES, "snapshots")]))
             CfnOutput(self, "GcpTransferRoleArn", value=transfer_role.role_arn)
 
         for key, value in {
