@@ -75,7 +75,6 @@ export const api = {
     const q = new URLSearchParams({ returns: p.returns, risk: p.risk, lookback: String(p.lookback),
                                     max_weight: String(p.max_weight), points: "25" });
     if (p.rf != null) q.set("rf", String(p.rf));
-    if (p.borrow != null) q.set("borrow", String(p.borrow));
     return DEMO_MODE ? demo(demoFrontier) : getJSON<Frontier>(`/api/frontier?${q}`);
   },
   memos: () => (DEMO_MODE ? demo(demoMemos) : getJSON<FileMeta[]>("/api/memos")),

@@ -206,15 +206,16 @@ def test_risk(tmp_path: Path, synthetic_market: None) -> None:
 
 def test_frontier_from_the_engine(tmp_path: Path, synthetic_market: None) -> None:
     api = _client(tmp_path)
-    body = api.get("/api/frontier?returns=historical&points=8&rf=0.03&borrow=0.06").json()
+    body = api.get("/api/frontier?returns=historical&points=8&rf=0.03").json()
     curve = body["frontier"]
     assert len(curve) == 8 and all(b["ret"] >= a["ret"] - 1e-9 for a, b in itertools.pairwise(curve))
     assert body["min_variance"]["vol"] <= min(p["vol"] for p in curve) + 1e-9
     t, cml = body["max_sharpe"], body["cml"]
-    assert cml["lend"][0] == [0.0, 0.03] and cml["lend"][1] == [t["vol"], t["ret"]]
-    (x0, y0), (x1, y1) = cml["borrow"]
-    assert (y1 - y0) / (x1 - x0) == pytest.approx((t["ret"] - 0.06) / t["vol"])      # borrowing costs the margin rate
+    (x0, y0), (x1, y1) = cml["line"]
+    assert y1 == pytest.approx(y0 + cml["sharpe"] * x1)                                 # a straight line
+    assert (x0, y0) == (0.0, 0.03) and x1 > t["vol"]
     assert cml["sharpe"] == pytest.approx((t["ret"] - 0.03) / t["vol"])
+    assert y0 + cml["sharpe"] * t["vol"] == pytest.approx(t["ret"])                   # it touches max-Sharpe
     # the account as it is (the fixture holds some cash, no margin) vs its positions scaled to 1x
     acct, mix = body["account"], body["mix"]
     assert acct["leverage"] < 1 and acct["vol"] == pytest.approx(acct["leverage"] * mix["vol"], rel=1e-6)

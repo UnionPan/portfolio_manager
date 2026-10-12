@@ -347,7 +347,6 @@ def register(app: FastAPI, data: EngineData, weights: Callable[[], dict[str, flo
     def frontier_endpoint(returns: fr.Returns = "momentum", risk: fr.Risk = "forecast",
                           lookback: int = Query(252, ge=21, le=2520), max_weight: float = Query(1.0, gt=0, le=1),
                           rf: float | None = Query(None, ge=-0.05, le=0.25),
-                          borrow: float | None = Query(None, ge=0, le=0.5),
                           points: int = Query(25, ge=5, le=60)) -> dict[str, Any]:
         loaded = _loaded_or_503(data)
         w = book()
@@ -359,7 +358,7 @@ def register(app: FastAPI, data: EngineData, weights: Callable[[], dict[str, flo
         try:
             with data.decide_lock:
                 out = fr.frontier(loaded.engine, w, returns=returns, risk=risk, lookback=lookback,
-                                  max_weight=max_weight, rf=rf, borrow=borrow, n_points=points)
+                                  max_weight=max_weight, rf=rf, n_points=points)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {**out, "rf_source": rf_source}

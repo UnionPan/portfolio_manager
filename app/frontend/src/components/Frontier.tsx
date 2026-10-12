@@ -9,13 +9,12 @@ const COL_FRONTIER = "#e6b329";
 const COL_MARKER = "#74b35a";
 const COL_ACCOUNT = "#e0663f";
 const COL_LINE = "#c9b78f";
-const COL_BORROW = "#d9603a";
 const COL_GRID = "#3a3024";
 const COL_AXIS = "#c9b78f";
 const MONO = "ui-monospace, Menlo, monospace";
 
 const STORAGE_KEY = "overview.frontier";
-const DEFAULTS: FrontierParams = { returns: "momentum", risk: "forecast", lookback: 252, max_weight: 1, rf: null, borrow: null };
+const DEFAULTS: FrontierParams = { returns: "momentum", risk: "forecast", lookback: 252, max_weight: 1, rf: null };
 const RETURNS: [FrontierReturns, string, string][] = [
   ["momentum", "Momentum", "12-1 momentum, sized by its measured IC: the one signal with an edge, and a small one"],
   ["implied", "Your views", "What your current book implies you expect (reverse optimization)"],
@@ -131,9 +130,6 @@ export default function Frontier() {
         <RateInput label="Risk-free" value={params.rf} onChange={(rf) => set({ rf })}
                    auto={data ? (data.rf * 100).toFixed(2) : "auto"}
                    title={`What cash earns with no risk. Empty: ${data?.rf_source ?? "the 3-month T-bill yield"}`} />
-        <RateInput label="Margin rate" value={params.borrow} onChange={(borrow) => set({ borrow })}
-                   auto={data ? (data.borrow * 100).toFixed(2) : "= risk-free"}
-                   title="What your broker charges on borrowed money: the cost of the account's margin and of the line beyond the max-Sharpe point" />
       </div>
     </div>
   );
@@ -143,14 +139,13 @@ export default function Frontier() {
     if (!data) return <div className="spinner">Tracing the efficient frontier…</div>;
     const toPts = (xs: { vol: number; ret: number }[]) => xs.map((p) => ({ vol: p.vol * 100, ret: p.ret * 100 }));
     const curve = toPts(data.frontier);
-    const lend = data.cml ? data.cml.lend.map(([v, r]) => ({ vol: v * 100, ret: r * 100 })) : [];
-    const borrowLine = data.cml ? data.cml.borrow.map(([v, r]) => ({ vol: v * 100, ret: r * 100 })) : [];
+    const cml = data.cml ? data.cml.line.map(([v, r]) => ({ vol: v * 100, ret: r * 100 })) : [];
     const tangent = data.max_sharpe ? [{ ...toPts([data.max_sharpe])[0], label: `Max Sharpe ${data.max_sharpe.sharpe?.toFixed(2)}` }] : [];
     const minVar = [{ ...toPts([data.min_variance])[0], label: "Min variance" }];
     const account = [{ ...toPts([data.account])[0], label: `You ${data.account.leverage.toFixed(2)}x` }];
     const mix = data.mix ? [{ ...toPts([data.mix])[0], label: "Your mix at 1x" }] : [];
-    const allVol = [...curve, ...account, ...borrowLine].map((p) => p.vol);
-    const allRet = [...curve, ...account, ...lend, ...borrowLine].map((p) => p.ret);
+    const allVol = [...curve, ...account, ...cml].map((p) => p.vol);
+    const allRet = [...curve, ...account, ...cml].map((p) => p.ret);
     const xTicks = ticks(0, Math.max(...allVol));
     const yTicks = ticks(Math.min(0, ...allRet), Math.max(...allRet));
     const label = (fill: string) => (
@@ -176,12 +171,8 @@ export default function Frontier() {
               contentStyle={{ background: "#0c0a06", border: `1px solid ${COL_GRID}`, color: COL_AXIS, fontFamily: MONO, fontSize: 11 }}
               cursor={{ stroke: COL_AXIS, strokeDasharray: "2 3" }}
               formatter={(v: number, n: string) => [`${v.toFixed(1)}%`, n === "vol" ? "volatility" : "return"]} />
-            {lend.length > 0 && (
-              <Scatter data={lend} name="lending" line={{ stroke: COL_LINE, strokeWidth: 1.2, strokeDasharray: "5 4" }}
-                       shape={() => <g />} isAnimationActive={false} />
-            )}
-            {borrowLine.length > 0 && (
-              <Scatter data={borrowLine} name="borrowing" line={{ stroke: COL_BORROW, strokeWidth: 1.2, strokeDasharray: "5 4" }}
+            {cml.length > 0 && (
+              <Scatter data={cml} name="capital market line" line={{ stroke: COL_LINE, strokeWidth: 1.2, strokeDasharray: "5 4" }}
                        shape={() => <g />} isAnimationActive={false} />
             )}
             <Scatter data={curve} name="frontier" line={{ stroke: COL_FRONTIER, strokeWidth: 1.8 }} shape={() => <g />} isAnimationActive={false} />
@@ -210,8 +201,8 @@ export default function Frontier() {
         <p className="chart-note">
           Each point on the amber curve is a long-only mix of the names you hold, the least volatile for its expected return.
           The dashed line runs from the risk-free rate ({pct(data.rf, 2)}) through the max-Sharpe mix; its slope
-          {data.cml ? ` is that mix's Sharpe ratio, ${data.cml.sharpe.toFixed(2)}` : " needs a name expected to beat cash"}, and past it
-          (rust) you would be borrowing at {pct(data.borrow, 2)}. Your account sits at its {data.account.leverage.toFixed(2)}x leverage
+          {data.cml ? ` is that mix's Sharpe ratio, ${data.cml.sharpe.toFixed(2)}` : " needs a name expected to beat cash"}; past
+          that point it means borrowing to hold more of the mix. Your account sits at its {data.account.leverage.toFixed(2)}x leverage
           {data.account.sharpe != null ? ` (Sharpe ${data.account.sharpe.toFixed(2)})` : ""}; the hollow dot is the same positions without margin.
           {excluded.length > 0 && ` Left out (under 3 months of history): ${excluded.map(([s, w]) => `${s} ${pct(w, 1)}`).join(", ")}.`}
         </p>

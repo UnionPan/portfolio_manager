@@ -12,10 +12,10 @@ horizon, so they are forecasts, not last year replayed:
     risk      forecast      HAR volatilities x QIS correlations (the engine's default)
               historical    trailing 1-year variance x Ledoit-Wolf correlations
 
-Two points place you on it: the account as it is (weights against equity, so margin counts;
-borrowed cash costs `borrow`), and the same positions scaled to 1x. The capital market line
-runs from the risk-free rate through the max-Sharpe mix (lending) and on at the margin rate
-(borrowing). Analysis only.
+Two points place you on it: the account as it is (weights against equity, so margin counts,
+with cash, lent or borrowed, at the risk-free rate) and the same positions scaled to 1x. The
+capital market line runs from the risk-free rate through the max-Sharpe mix; its slope is
+that mix's Sharpe ratio. Analysis only.
 """
 
 from __future__ import annotations
@@ -44,9 +44,7 @@ def _point(w: pd.Series, mu: pd.Series, cov: pd.DataFrame, cash_return: float = 
 
 
 def frontier(engine: Any, weights: dict[str, float], *, returns: Returns = "momentum", risk: Risk = "forecast",
-             lookback: int = 252, max_weight: float = 1.0, rf: float = 0.04, borrow: float | None = None,
-             n_points: int = 25) -> dict[str, Any]:
-    borrow = rf if borrow is None else borrow
+             lookback: int = 252, max_weight: float = 1.0, rf: float = 0.04, n_points: int = 25) -> dict[str, Any]:
     book = pd.Series({k: v for k, v in weights.items() if k != "CASH" and abs(v) > 1e-9}, dtype=float)
     vol_model, corr_model = RISK_MODELS[risk]
     spec = PortfolioSpec(universe=Universe(held_only=True), horizon=HORIZON, vol_model=vol_model,
@@ -74,12 +72,12 @@ def frontier(engine: Any, weights: dict[str, float], *, returns: Returns = "mome
 
     held = book.reindex(names).fillna(0.0)
     cash = 1.0 - float(held.sum())                      # negative: borrowed on margin
-    account = _point(held, mu, cov, cash * (rf if cash >= 0 else borrow))
+    account = _point(held, mu, cov, cash * rf)
     mix = _point(held / held.abs().sum(), mu, cov) if held.abs().sum() > 0 else None
 
     out: dict[str, Any] = {
         "as_of": str(inputs.t.date()), "horizon": HORIZON, "returns": returns, "risk": risk,
-        "lookback": lookback, "max_weight": max_weight, "rf": rf, "borrow": borrow,
+        "lookback": lookback, "max_weight": max_weight, "rf": rf,
         "frontier": [{"vol": float(r.achieved_vol), "ret": float(r.achieved_return)} for r in curve.itertuples()],
         "min_variance": {**_point(min_var, mu, cov), "weights": _weights(min_var)},
         "max_sharpe": None, "cml": None,
@@ -94,9 +92,7 @@ def frontier(engine: Any, weights: dict[str, float], *, returns: Returns = "mome
         sharpe = (t["ret"] - rf) / t["vol"]
         right = 1.15 * max([t["vol"], account["vol"]] + [p["vol"] for p in out["frontier"]])
         out["max_sharpe"] = {**t, "sharpe": sharpe, "weights": _weights(tangent)}
-        out["cml"] = {"sharpe": sharpe,
-                      "lend": [[0.0, rf], [t["vol"], t["ret"]]],
-                      "borrow": [[t["vol"], t["ret"]], [right, t["ret"] + (right - t["vol"]) * (t["ret"] - borrow) / t["vol"]]]}
+        out["cml"] = {"sharpe": sharpe, "line": [[0.0, rf], [right, rf + sharpe * right]]}
     return out
 
 

@@ -63,7 +63,6 @@ export interface FrontierParams {
   lookback: number;          // sessions, for historical returns
   max_weight: number;        // cap per name, fraction of the portfolio
   rf: number | null;         // null: the lake's 3-month T-bill yield
-  borrow: number | null;     // margin rate; null: same as rf
 }
 
 export interface FrontierPortfolio {
@@ -80,12 +79,11 @@ export interface Frontier {
   risk: FrontierRisk;
   rf: number;
   rf_source: string;
-  borrow: number;
   max_weight: number;
   frontier: { vol: number; ret: number }[];
   min_variance: FrontierPortfolio;
   max_sharpe: FrontierPortfolio | null;
-  cml: { sharpe: number; lend: [number, number][]; borrow: [number, number][] } | null;
+  cml: { sharpe: number; line: [number, number][] } | null;   // from (0, rf) through max-Sharpe
   account: { vol: number; ret: number; leverage: number; sharpe: number | null };
   mix: { vol: number; ret: number } | null;
   not_modeled: Record<string, number>;
