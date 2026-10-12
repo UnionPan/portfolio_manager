@@ -52,7 +52,8 @@ def main() -> int:
               f"short-sale proceeds)")
     unknown = holdings.loc[holdings["cost_basis"].isna(), "ticker"].tolist() if len(holdings) else []
     if unknown:
-        print(f"  Robinhood gives no average price for {', '.join(unknown)} (shorts): their unrealized P&L shows as -")
+        print(f"  No cost basis for {', '.join(unknown)}: Robinhood reports none for shorts and the order history "
+              f"doesn't account for every share (a transfer or split?), so their unrealized P&L shows as -")
     print()
     if not holdings.empty:
         with_pct = holdings.copy()

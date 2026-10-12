@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 import agents.tools.portfolio_tools as pt
 from app.backend.engine import EngineData
 from app.backend.main import create_app
+from app.backend.positions_sync import PositionsSync
 from app.backend.vol import VolData
 from core.costs import CostModel
 from core.engine import MarketData
@@ -170,8 +171,14 @@ def _client(tmp_path: Path, completion_fn=None, vol_loader=None, engine_data=Non
         completion_fn=completion_fn,
         vol_data=VolData(vol_loader or FakeVolLoader()),
         engine_data=engine_data or EngineData(FakeEngineMarket(), scores=pd.DataFrame),
+        # never Robinhood from a test, whatever PM_POSITIONS_AUTO_SYNC says in .env
+        positions_sync=PositionsSync(tmp_path / "positions.csv", auto=False, client_factory=_no_broker),
     )
     return TestClient(app)
+
+
+def _no_broker():
+    raise AssertionError("a test reached Robinhood")
 
 
 # ---- data endpoints ------------------------------------------------- #

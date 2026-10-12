@@ -1,17 +1,72 @@
-import type { Holdings } from "../types";
+import { useState } from "react";
+
+import { DEMO_MODE, api } from "../api";
+import type { Holdings, PositionsSync } from "../types";
 import { usd } from "./format";
 
+/** "2:14 PM" today, "Oct 8, 2:14 PM" otherwise. */
+function when(iso: string): string {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString()
+    ? time
+    : `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${time}`;
+}
+
+function syncLine(s: PositionsSync): string {
+  if (s.synced_at && !s.edited_since_sync) {
+    const next = s.auto && s.next_sync ? `next about ${when(s.next_sync)}` : "automatic sync off";
+    return `Synced from Robinhood ${when(s.synced_at)} · ${next}`;
+  }
+  const saved = s.file_modified ? `, saved ${when(s.file_modified)}` : "";
+  return `From positions.csv${saved} · not synced from Robinhood`;
+}
+
 /** The account at a glance: value, cash and exposure (weights are shares of the account value). */
-export default function Account({ data }: { data: Holdings }) {
+export default function Account({
+  data,
+  sync,
+  onSynced,
+}: {
+  data: Holdings;
+  sync: PositionsSync | null;
+  onSynced: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const refresh = async () => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      await api.syncPositions();
+      onSynced();
+    } catch (e) {
+      setFailure((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const positions = Object.entries(data.weights).filter(([t]) => t !== "CASH");
   const long = positions.reduce((s, [, w]) => s + Math.max(w, 0), 0);
   const short = positions.reduce((s, [, w]) => s + Math.max(-w, 0), 0);
   const nShort = positions.filter(([, w]) => w < 0).length;
   const value = data.market_value;
   const pct = (x: number) => `${(x * 100).toFixed(0)}%`;
+  const error = failure ?? sync?.error;
   return (
     <div className="panel ov-account">
-      <h2>Account · {data.as_of}</h2>
+      <div className="ov-account-head">
+        <h2>Account · {data.as_of}</h2>
+        <button
+          className="ghost"
+          onClick={refresh}
+          disabled={busy || DEMO_MODE}
+          title={DEMO_MODE ? "Not available in the demo" : "Pull positions and cash from Robinhood now"}
+        >
+          {busy ? "Refreshing…" : "Refresh"}
+        </button>
+      </div>
       <div className="ov-account-main">
         <div>
           <div className="label">Account value</div>
@@ -26,7 +81,7 @@ export default function Account({ data }: { data: Holdings }) {
       </div>
       <dl className="ov-exposure">
         <div><dt>Long</dt><dd>{usd(long * value)} <span>{pct(long)}</span></dd></div>
-        <div><dt>Short</dt><dd>{usd(-short * value)} <span>{pct(short)}</span></dd></div>
+        <div><dt>Short</dt><dd>{usd(short > 0 ? -short * value : 0)} <span>{pct(short)}</span></dd></div>
         <div><dt>Gross</dt><dd>{pct(long + short)}</dd></div>
         <div><dt>Net</dt><dd>{pct(long - short)}</dd></div>
         <div><dt>Positions</dt><dd>{positions.length - nShort} long · {nShort} short</dd></div>
@@ -34,6 +89,8 @@ export default function Account({ data }: { data: Holdings }) {
       {data.missing_prices.length > 0 && (
         <p className="error">No price for {data.missing_prices.join(", ")}: left out of the value.</p>
       )}
+      {sync && <p className="ov-sync">{syncLine(sync)}</p>}
+      {error && <p className="error ov-sync-error">{error}</p>}
     </div>
   );
 }

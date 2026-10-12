@@ -6,8 +6,19 @@ import type {
   FileMeta,
   Frontier,
   Holdings,
+  PositionsSync,
   RiskSummary,
 } from "../types";
+
+export const demoPositionsSync: PositionsSync = {
+  auto: false,
+  max_age_hours: 5,
+  synced_at: null,
+  edited_since_sync: true,
+  file_modified: "2026-07-02T20:05:00+00:00",
+  next_sync: null,
+  error: null,
+};
 
 export const demoHoldings: Holdings = {
   as_of: "2026-07-02",

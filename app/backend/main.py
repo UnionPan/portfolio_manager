@@ -3,7 +3,8 @@
 `create_app(...)` wires the data endpoints (holdings / risk / frontier) to the
 portfolio toolbox functions, the Volatility tab to the vol pipeline's outputs
 (app/backend/vol.py), the Optimizer tab to the portfolio engine
-(app/backend/engine.py), serves the generated memos and proposals as files,
+(app/backend/engine.py), keeps positions.csv synced from Robinhood
+(app/backend/positions_sync.py), serves the generated memos and proposals as files,
 and exposes the research / portfolio agents behind POST endpoints. The LLM call
 is injected (`completion_fn`) so the agent endpoints are testable offline; if no
 completion function is configured and litellm/keys are unavailable, those
@@ -20,13 +21,15 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from agents.tools.portfolio_tools import _make_tools
 from app.backend import engine as engine_tab
 from app.backend import vol
+from app.backend.positions_sync import PositionsSync
 from core.optimizer import PortfolioOptimizer
 
 _PROJECT_ROOT = Path(__file__).parent.parent.parent
@@ -72,11 +75,13 @@ def create_app(
     cors_origins: list[str] | None = None,
     vol_data: vol.VolData | None = None,
     engine_data: engine_tab.EngineData | None = None,
+    positions_sync: PositionsSync | None = None,
 ) -> FastAPI:
     positions_path = Path(positions_path)
     memo_dir = Path(memo_dir)
     proposal_dir = Path(proposal_dir)
     tools = _make_tools(positions_path, proposal_dir)
+    sync = positions_sync or PositionsSync(positions_path)
 
     app = FastAPI(title="Portfolio Manager API", version="0.1.0")
     app.add_middleware(
@@ -85,6 +90,25 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # ---- Positions: positions.csv, synced from Robinhood (positions_sync.py) -- #
+
+    @app.middleware("http")
+    async def fresh_positions(request: Request, call_next: Callable[..., Any]) -> Any:
+        if request.url.path.startswith("/api/") and not request.url.path.startswith("/api/positions/"):
+            await run_in_threadpool(sync.ensure_fresh)
+        return await call_next(request)
+
+    @app.get("/api/positions/sync")
+    def positions_sync_status() -> dict[str, Any]:
+        return sync.status()
+
+    @app.post("/api/positions/sync")
+    def positions_sync_now() -> dict[str, Any]:
+        status = sync.sync()
+        if status["error"]:
+            raise HTTPException(status_code=503, detail=status["error"])
+        return status
 
     # ---- Data endpoints (reuse the portfolio tools) ----------------- #
 

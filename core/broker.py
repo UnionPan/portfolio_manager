@@ -28,7 +28,10 @@ unaware that Robinhood exists.
 from __future__ import annotations
 
 import getpass
+import math
 import os
+from collections import deque
+from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -51,6 +54,37 @@ def _import_rh() -> Any:
 
         _rh = rh
     return _rh
+
+
+class RobinhoodSessionError(RuntimeError):
+    """No usable saved Robinhood login; the message says how to log in again."""
+
+
+_RELOGIN = "log in once in a terminal: python scripts/refresh_positions.py (it asks for the MFA code)"
+_SHARES_EPS = 1e-6
+
+
+def fifo_average_price(fills: Iterable[tuple[float, float]], shares: float) -> float:
+    """Average price of the open position after replaying `fills` (signed quantity, price per
+    filled order, oldest first) with first-in-first-out lot matching, which is how Robinhood
+    computes average cost: covering 10 of a 20-share short closes its oldest lots first.
+
+    NaN when the replay does not end at `shares` (history the orders don't show, such as
+    transfers or splits), so an unknown cost basis is never replaced by a wrong one."""
+    lots: deque[list[float]] = deque()  # [signed quantity, price], oldest first
+    for qty, price in fills:
+        while abs(qty) > _SHARES_EPS and lots and (lots[0][0] > 0) != (qty > 0):
+            take = min(abs(qty), abs(lots[0][0]))
+            lots[0][0] -= math.copysign(take, lots[0][0])
+            qty -= math.copysign(take, qty)
+            if abs(lots[0][0]) <= _SHARES_EPS:
+                lots.popleft()
+        if abs(qty) > _SHARES_EPS:
+            lots.append([qty, price])
+    held = sum(q for q, _ in lots)
+    if not lots or abs(held - shares) > _SHARES_EPS:
+        return float("nan")
+    return sum(abs(q) * p for q, p in lots) / abs(held)
 
 
 class RobinhoodClient:
@@ -131,6 +165,42 @@ class RobinhoodClient:
         self._logged_in = True
         logger.info("logged in to Robinhood")
 
+    def login_from_saved_session(self) -> None:
+        """Reuse the token a terminal login saved, and never fall back to a password login.
+
+        For processes nobody watches (the dashboard backend): robin_stocks' own login falls
+        back to username + password when the token is stale, which can wait on an MFA prompt
+        or an app approval. Raises RobinhoodSessionError instead; the token lasts about a week.
+        """
+        import base64
+        import json
+        import pickle
+        import time
+
+        path = Path.home() / ".tokens" / f"robinhood{self.pickle_label}.pickle"
+        if not path.is_file():
+            raise RobinhoodSessionError(f"No saved Robinhood login; {_RELOGIN}.")
+        with path.open("rb") as f:
+            saved = pickle.load(f)
+        try:  # the access token is a JWT: check its expiry without a request
+            payload = saved["access_token"].split(".")[1]
+            expires = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["exp"]
+        except (KeyError, IndexError, ValueError, TypeError):
+            expires = None
+        if expires is not None and expires <= time.time():
+            raise RobinhoodSessionError(f"The saved Robinhood login expired; {_RELOGIN}.")
+        helper, urls = self._rh.helper, self._rh.urls
+        helper.update_session("Authorization", f"{saved['token_type']} {saved['access_token']}")
+        helper.set_login_state(True)
+        try:  # the same check robin_stocks makes before trusting a saved token
+            helper.request_get(urls.positions_url(), "pagination", {"nonzero": "true"},
+                               jsonify_data=False).raise_for_status()
+        except Exception as exc:
+            helper.update_session("Authorization", None)
+            helper.set_login_state(False)
+            raise RobinhoodSessionError(f"Robinhood rejected the saved login ({exc}); {_RELOGIN}.") from exc
+        self._logged_in = True
+
     def _mfa_code(self) -> str | None:
         """Resolve a current MFA code. None if no MFA — robin_stocks will prompt."""
         seed = os.getenv("RH_MFA_TOTP_SEED", "").strip()
@@ -210,35 +280,57 @@ class RobinhoodClient:
                 ]
             )
 
+        # robin_stocks reports a short's average price as 0; rebuild it from the order history
+        unpriced = {ticker: (info.get("id", ""), float(info["quantity"])) for ticker, info in raw.items()
+                    if float(info.get("quantity", 0) or 0) < 0
+                    and float(info.get("average_buy_price", 0) or 0) <= 0}
+        replayed = self._average_prices_from_orders(unpriced) if unpriced else {}
+
         rows = []
         for ticker, info in raw.items():
             shares = float(info.get("quantity", 0) or 0)
-            cost_basis = float(info.get("average_buy_price", 0) or 0)
-            if shares < 0 and cost_basis <= 0:
-                # robin_stocks reports no average price for shorts: unknown, not $0 (which
-                # would book the whole short as a loss)
-                cost_basis = float("nan")
+            # unknown stays NaN, never $0 (which would book the whole short as a loss)
+            cost_basis = replayed.get(ticker, float("nan")) if ticker in unpriced else float(
+                info.get("average_buy_price", 0) or 0)
             price = float(info.get("price", 0) or 0)
-            equity = float(info.get("equity", 0) or 0)
-            pct = float(info.get("percentage", 0) or 0)
-            equity_change = float(info.get("equity_change", 0) or 0)
+            pnl = shares * (price - cost_basis)
             rows.append(
                 {
                     "ticker": ticker.upper(),
                     "shares": shares,
                     "cost_basis": cost_basis,
                     "last_price": price,
-                    "market_value": equity,
-                    "equity_pct": pct,
-                    "unrealized_pnl": equity_change if pd.notna(cost_basis) else float("nan"),
-                    "unrealized_pnl_pct": (
-                        equity_change / (shares * cost_basis)
-                        if pd.notna(cost_basis) and shares * cost_basis else float("nan")
-                    ),
+                    "market_value": float(info.get("equity", 0) or 0),
+                    "equity_pct": float(info.get("percentage", 0) or 0),
+                    "unrealized_pnl": pnl,
+                    # a share of what the position cost (or raised, for a short): a loss is negative either way
+                    "unrealized_pnl_pct": pnl / abs(shares * cost_basis) if shares * cost_basis else float("nan"),
                     "name": info.get("name", ""),
                 }
             )
         return pd.DataFrame(rows).sort_values("market_value", ascending=False).reset_index(drop=True)
+
+    def _average_prices_from_orders(self, positions: dict[str, tuple[str, float]]) -> dict[str, float]:
+        """Average open price per ticker, replayed from the filled orders (fifo_average_price).
+        `positions` maps ticker -> (instrument id, current shares). One read of the order
+        history covers every ticker; a ticker whose history doesn't add up gets NaN."""
+        filled = []
+        for o in self._rh.get_all_stock_orders() or []:
+            qty = float(o.get("cumulative_quantity") or 0)  # includes the filled part of cancelled orders
+            if qty > 0 and o.get("average_price"):
+                times = [e["timestamp"] for e in o.get("executions") or [] if e.get("timestamp")]
+                when = min(times) if times else (o.get("last_transaction_at") or o.get("created_at") or "")
+                signed = qty if o.get("side") == "buy" else -qty  # sell and sell_short
+                filled.append((when, o.get("instrument_id"), signed, float(o["average_price"])))
+        filled.sort(key=lambda f: f[0])
+        prices = {}
+        for ticker, (instrument_id, shares) in positions.items():
+            fills = [(q, p) for _, inst, q, p in filled if instrument_id and inst == instrument_id]
+            prices[ticker] = fifo_average_price(fills, shares)
+            if math.isnan(prices[ticker]):
+                logger.warning(f"{ticker}: the order history does not add up to {shares:g} shares; "
+                               "cost basis unknown")
+        return prices
 
     def reconciled_cash(self, holdings: pd.DataFrame) -> float:
         """Cash such that positions + cash = the account value Robinhood reports: total

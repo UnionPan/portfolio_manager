@@ -385,6 +385,14 @@ button.ghost:disabled { opacity: 0.5; cursor: progress; }
 
 /* ---- Overview ------------------------------------------------------- */
 
+.ov-account-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 0 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--rule);
+}
+.ov-account-head h2 { margin: 0; padding: 0; border: none; }
+.ov-account-head button.ghost { padding: 3px 8px; font-size: 10.5px; }
+.ov-sync { color: var(--muted); font-family: var(--font-mono); font-size: 11px; margin: 12px 0 0; padding-top: 8px; border-top: 1px dotted var(--rule); }
+.ov-sync-error { margin: 6px 0 0; font-size: 12px; }
 .ov-account .label, .ov-stat .label {
   color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.7px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;   /* one line, so values line up */

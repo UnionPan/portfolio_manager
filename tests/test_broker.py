@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 
 from core import broker as broker_mod
-from core.broker import RobinhoodClient
+from core.broker import RobinhoodClient, RobinhoodSessionError, fifo_average_price
 from core.portfolio import Portfolio
 
 
@@ -208,11 +208,37 @@ def _long_short_holdings() -> dict:
     negative quantity and no average price."""
     return {
         "AAPL": {"price": "200.00", "quantity": "100.0000", "average_buy_price": "170.00",
-                 "equity": "20000.00", "equity_change": "3000.00", "percentage": "100.00", "name": "Apple"},
+                 "equity": "20000.00", "equity_change": "3000.00", "percentage": "100.00", "name": "Apple",
+                 "id": "aapl-id"},
         "CRWD": {"price": "265.00", "quantity": "-10.0000", "average_buy_price": "0.0000",
                  "equity": "-2650.00", "equity_change": "-2650.00", "percentage": "-10.00",
-                 "name": "CrowdStrike"},
+                 "name": "CrowdStrike", "id": "crwd-id"},
     }
+
+
+def _order(when: str, side: str, qty: float, price: float, instrument_id: str = "crwd-id",
+           state: str = "filled") -> dict:
+    """A filled order as robin_stocks' get_all_stock_orders() returns it (strings, executions)."""
+    return {"instrument_id": instrument_id, "side": side, "state": state, "quantity": f"{qty:.8f}",
+            "cumulative_quantity": f"{qty:.8f}", "average_price": f"{price:.8f}", "created_at": when,
+            "last_transaction_at": when,
+            "executions": [{"price": f"{price:.8f}", "quantity": f"{qty:.8f}", "timestamp": when}]}
+
+
+def _crwd_orders() -> list[dict]:
+    """CRWD's real history up to 2026-10-07 (newest first, as the API lists it): a closed long,
+    then a short built in three sells and half covered. Robinhood showed an average of $256.82."""
+    return [
+        _order("2026-10-07T19:12:07Z", "buy", 5, 264.75),
+        _order("2026-10-07T14:33:03Z", "buy", 5, 269.77),
+        _order("2026-10-02T14:13:40Z", "sell_short", 5, 270.70),
+        _order("2026-09-17T13:57:19Z", "sell_short", 10, 242.9359),
+        _order("2026-09-14T15:54:43Z", "sell_short", 5, 237.19),
+        _order("2026-09-14T14:52:26Z", "sell", 10, 235.00),
+        _order("2026-09-08T15:48:52Z", "buy", 10, 209.30),
+        _order("2026-09-01T10:00:00Z", "buy", 3, 216.00, state="cancelled") | {"cumulative_quantity": "0.00000000"},
+        _order("2026-08-31T09:00:00Z", "buy", 2, 999.0, instrument_id="other-id"),
+    ]
 
 
 def test_positions_csv_value_matches_the_account_with_shorts(fake_rh: MagicMock, tmp_path: Path) -> None:
@@ -223,6 +249,7 @@ def test_positions_csv_value_matches_the_account_with_shorts(fake_rh: MagicMock,
     true_cash = -5000.00 + 2568.20
     equity = 100 * 200.0 - 10 * 265.0 + true_cash
     fake_rh.load_portfolio_profile.return_value = {"equity": f"{equity:.2f}", "extended_hours_equity": None}
+    fake_rh.get_all_stock_orders.return_value = []  # no history to rebuild the short's price from
     client = RobinhoodClient()
     client._logged_in = True
 
@@ -238,6 +265,57 @@ def test_positions_csv_value_matches_the_account_with_shorts(fake_rh: MagicMock,
     assert pnl["AAPL"] == pytest.approx(3000.0) and np.isnan(pnl["CRWD"])
 
 
+def test_short_cost_basis_is_rebuilt_from_the_orders_first_in_first_out(fake_rh: MagicMock, tmp_path: Path) -> None:
+    """robin_stocks reports a short's average price as 0; the order history gives it. Covering
+    closes the oldest lots first, so the open half of the short is the later, pricier sells."""
+    fake_rh.build_holdings.return_value = _long_short_holdings()
+    fake_rh.get_all_stock_orders.return_value = _crwd_orders()
+    client = RobinhoodClient()
+    client._logged_in = True
+
+    df = client.get_holdings().set_index("ticker")
+    cost = (5 * 242.9359 + 5 * 270.70) / 10
+    assert cost == pytest.approx(256.82, abs=0.005)
+    assert df.loc["CRWD", "cost_basis"] == pytest.approx(cost)
+    assert df.loc["CRWD", "unrealized_pnl"] == pytest.approx(-10 * (265.0 - cost))   # price rose: a loss
+    assert df.loc["CRWD", "unrealized_pnl_pct"] == pytest.approx(-(265.0 - cost) / cost)
+    assert df.loc["AAPL", "unrealized_pnl"] == pytest.approx(3000.0)
+    fake_rh.get_all_stock_orders.assert_called_once()
+
+    client.refresh_positions_csv(path=tmp_path / "positions.csv")
+    crwd = next(p for p in Portfolio.from_csv(tmp_path / "positions.csv").positions if p.ticker == "CRWD")
+    assert crwd.cost_basis == pytest.approx(cost, abs=0.01)
+
+
+def test_short_cost_basis_stays_unknown_when_the_orders_do_not_add_up(fake_rh: MagicMock) -> None:
+    """Shares the orders can't account for (a transfer, a split) leave the cost unknown, not wrong."""
+    fake_rh.build_holdings.return_value = _long_short_holdings()
+    fake_rh.get_all_stock_orders.return_value = _crwd_orders()[1:]   # the last cover is missing: -15
+    client = RobinhoodClient()
+    client._logged_in = True
+    df = client.get_holdings().set_index("ticker")
+    assert np.isnan(df.loc["CRWD", "cost_basis"]) and np.isnan(df.loc["CRWD", "unrealized_pnl"])
+
+
+def test_holdings_with_known_prices_do_not_read_the_order_history(fake_rh: MagicMock) -> None:
+    fake_rh.build_holdings.return_value = _sample_holdings()
+    client = RobinhoodClient()
+    client._logged_in = True
+    client.get_holdings()
+    fake_rh.get_all_stock_orders.assert_not_called()
+
+
+def test_fifo_average_price() -> None:
+    assert fifo_average_price([(10, 100.0), (10, 110.0)], 20) == pytest.approx(105.0)
+    assert fifo_average_price([(10, 100.0), (10, 110.0), (-10, 120.0)], 10) == pytest.approx(110.0)
+    # one order through zero: the long closes, the rest opens a short at that order's price
+    assert fifo_average_price([(5, 100.0), (-8, 90.0)], -3) == pytest.approx(90.0)
+    # fractional shares with float noise
+    assert fifo_average_price([(0.1, 50.0), (0.2, 50.0), (-0.3, 55.0), (-1, 60.0)], -1) == pytest.approx(60.0)
+    assert np.isnan(fifo_average_price([(10, 100.0)], -10))
+    assert np.isnan(fifo_average_price([], -10))
+
+
 def test_total_equity_prefers_the_newer_extended_hours_figure(fake_rh: MagicMock) -> None:
     fake_rh.load_portfolio_profile.return_value = {"equity": "1000.00", "extended_hours_equity": "1010.00"}
     client = RobinhoodClient()
@@ -245,3 +323,57 @@ def test_total_equity_prefers_the_newer_extended_hours_figure(fake_rh: MagicMock
     assert client.get_total_equity() == pytest.approx(1010.0)
     fake_rh.load_portfolio_profile.return_value = {}
     assert client.get_total_equity() is None
+
+
+# ---- the backend's login: a saved session or a clear error, never a prompt ---- #
+
+
+def _save_session(home: Path, exp: float) -> None:
+    import base64
+    import json
+    import pickle
+
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+    (home / ".tokens").mkdir(exist_ok=True)
+    with (home / ".tokens" / "robinhood.pickle").open("wb") as f:
+        pickle.dump({"access_token": f"h.{payload}.s", "token_type": "Bearer",
+                     "refresh_token": "r", "device_token": "d"}, f)
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("RH_PICKLE_LABEL", raising=False)
+    return tmp_path
+
+
+def test_saved_session_login_never_falls_back_to_a_password_login(fake_rh: MagicMock, home: Path) -> None:
+    import time
+
+    client = RobinhoodClient()
+    with pytest.raises(RobinhoodSessionError, match="No saved Robinhood login"):
+        client.login_from_saved_session()
+
+    _save_session(home, exp=time.time() - 60)
+    with pytest.raises(RobinhoodSessionError, match="expired"):
+        client.login_from_saved_session()
+    fake_rh.helper.request_get.assert_not_called()          # an expired token is caught locally
+
+    _save_session(home, exp=time.time() + 86400)
+    fake_rh.helper.request_get.return_value.raise_for_status.side_effect = RuntimeError("401")
+    with pytest.raises(RobinhoodSessionError, match="rejected"):
+        client.login_from_saved_session()
+    assert not client._logged_in
+
+    fake_rh.helper.request_get.return_value.raise_for_status.side_effect = None
+    client.login_from_saved_session()
+    assert client._logged_in
+    fake_rh.helper.update_session.assert_called_with("Authorization", f"Bearer {_token(home)}")
+    fake_rh.login.assert_not_called()
+
+
+def _token(home: Path) -> str:
+    import pickle
+
+    with (home / ".tokens" / "robinhood.pickle").open("rb") as f:
+        return pickle.load(f)["access_token"]

@@ -31,6 +31,8 @@ function readConsoleOpen(): boolean {
 
 export default function App() {
   const [section, setSection] = useState<Section>("overview");
+  // bumped after a sync from Robinhood, so the tape and the Overview reload the new positions
+  const [positionsVersion, setPositionsVersion] = useState(0);
   const [consoleOpen, setConsoleOpen] = useState<boolean>(readConsoleOpen);
   // Keep the NotebookTab mounted once it's been opened so its kernel persists
   // across toggle off/on. Hidden via CSS when collapsed.
@@ -60,7 +62,7 @@ export default function App() {
           </div>
         </div>
         <hr className="masthead-rule" />
-        <Tape />
+        <Tape key={positionsVersion} />
       </header>
 
       <nav className="tabs">
@@ -90,7 +92,9 @@ export default function App() {
         )}
       </nav>
 
-      {section === "overview" && <Overview />}
+      {section === "overview" && (
+        <Overview version={positionsVersion} onSynced={() => setPositionsVersion((v) => v + 1)} />
+      )}
       {section === "volatility" && <VolTab />}
       {section === "optimizer" && <OptimizerTab />}
       {section === "research" && (

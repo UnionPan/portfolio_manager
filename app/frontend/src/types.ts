@@ -10,6 +10,17 @@ export interface Holdings {
   missing_prices: string[];
 }
 
+/** How positions.csv relates to the Robinhood account (app/backend/positions_sync.py). Times are ISO, UTC. */
+export interface PositionsSync {
+  auto: boolean;                 // automatic sync on (PM_POSITIONS_AUTO_SYNC=1)
+  max_age_hours: number;
+  synced_at: string | null;      // last successful sync from Robinhood
+  edited_since_sync: boolean;    // the file was written by something else after that
+  file_modified: string | null;
+  next_sync: string | null;
+  error: string | null;          // why the last sync failed, with how to fix it
+}
+
 export interface RiskSummary {
   lookback_days: number;
   n_obs: number;

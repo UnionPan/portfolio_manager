@@ -51,6 +51,7 @@ Used only to populate `data/positions/positions.csv`. See below.
 | `RH_USERNAME`, `RH_PASSWORD` | account login for read-only holdings sync |
 | `RH_MFA_TOTP_SEED` | optional base32 TOTP seed for zero-prompt refreshes |
 | `RH_PICKLE_LABEL` | optional label to keep separate cached sessions |
+| `PM_POSITIONS_AUTO_SYNC` | `1` = the dashboard re-pulls positions from Robinhood when they are older than `PM_POSITIONS_SYNC_HOURS` (default 5) |
 
 ### Cloud data lake — optional
 
@@ -94,9 +95,20 @@ python scripts/refresh_positions.py --backup   # save the old csv to .bak first
 ```
 
 The first run prompts for the 6-digit MFA code, then caches the token to
-`~/.tokens/robinhood.pickle` for ~24h. Set `RH_MFA_TOTP_SEED` for zero-prompt
+`~/.tokens/robinhood.pickle` (it has lasted about a week). Set `RH_MFA_TOTP_SEED` for zero-prompt
 (scheduled) refreshes via `pyotp`. The CSV remains the source of truth — you can
 equally edit it by hand or import a Robinhood account-statement export.
+
+Short positions: Robinhood reports no average price for a short, so the export rebuilds it from the
+filled-order history, matching covers to the oldest lots first as Robinhood does. If the orders don't
+account for every share (a transfer, a split), the cost basis stays blank and the P&L shows as -.
+
+**From the dashboard.** Once that token exists, the Overview's *Refresh* button pulls the account
+into `positions.csv` (the previous file is kept as `positions.csv.bak`), and every tab reloads.
+With `PM_POSITIONS_AUTO_SYNC=1` the backend also does it on its own when the last sync is older than
+`PM_POSITIONS_SYNC_HOURS` (default 5). The backend only reuses the saved token and never waits on an
+MFA prompt: when the token expires, the Account card says so, and one terminal run of
+`refresh_positions.py` renews it.
 
 ## Security notes
 

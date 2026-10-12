@@ -10,6 +10,7 @@ import type {
   FileMeta,
   Frontier,
   Holdings,
+  PositionsSync,
   RiskSummary,
   VolOverview,
   VolTicker,
@@ -19,6 +20,7 @@ import {
   demoHoldings,
   demoMemo,
   demoMemos,
+  demoPositionsSync,
   demoProposal,
   demoProposals,
   demoRebalanceResult,
@@ -59,6 +61,9 @@ async function postJSON<T>(path: string, body: unknown): Promise<T> {
 
 export const api = {
   holdings: () => (DEMO_MODE ? demo(demoHoldings) : getJSON<Holdings>("/api/holdings")),
+  positionsSync: () => (DEMO_MODE ? demo(demoPositionsSync) : getJSON<PositionsSync>("/api/positions/sync")),
+  syncPositions: () =>
+    DEMO_MODE ? demo(demoPositionsSync) : postJSON<PositionsSync>("/api/positions/sync", {}),
   risk: (lookbackDays = 365) =>
     DEMO_MODE ? demo(demoRisk) : getJSON<RiskSummary>(`/api/risk?lookback_days=${lookbackDays}`),
   frontier: (nPoints = 20) =>
