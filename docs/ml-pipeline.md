@@ -203,7 +203,7 @@ Model files are read from GCS with the credentials in `.env` (`GOOGLE_APPLICATIO
 
 ## Reproducing a run
 
-Every run carries tags `data.bars_1d`, `data.universe`, `data.dividends`, `data.quotes` and `data.earnings`: the versions of the data it read (`docs/data-pipeline.md`, Versions and changes).
+Every run carries a tag `data.<table>` for each table it read (`data.bars_1d`, `data.universe`, and for the engine's jobs also `data.dividends` and `data.quotes`): the version it used (`docs/data-pipeline.md`, Versions and changes).
 Every job takes `--data-as-of` with one of those values (or a day), and then reads exactly that data:
 
 ```bash
