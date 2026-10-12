@@ -111,7 +111,7 @@ function Detail({ sector, name, nameFill, total }: { sector: Sector | null; name
         <div className="alloc-detail-head">
           <span className="alloc-swatch" style={{ background: sector.color }} />
           <span className="alloc-ticker">{sector.sector}</span>
-          <span className="muted">{sector.names.length} {sector.names.length === 1 ? "name" : "names"}</span>
+          <span className="muted">{sector.names.length} {sector.names.length === 1 ? "ticker" : "tickers"}</span>
         </div>
         <dl>
           <div><dt>Share of account</dt><dd>{pctText(sector.net)}{sector.gross - Math.abs(sector.net) > 1e-6 && <span className="muted"> net · {pctText(sector.gross)} gross</span>}</dd></div>
@@ -120,14 +120,14 @@ function Detail({ sector, name, nameFill, total }: { sector: Sector | null; name
           <div><dt>Unrealized P&amp;L</dt><dd className={tone(pnl)}>{signedUsd(pnl)}</dd></div>
           <div title="Its share of the book's forecast variance"><dt>Share of risk</dt><dd>{pctText(sector.risk, 0)}</dd></div>
         </dl>
-        <p className="chart-note">Point at a slice for one name; click a sector to open it.</p>
+        <p className="chart-note">Point at a slice for one ticker; click a sector to open it.</p>
       </div>
     );
   }
   return null;
 }
 
-/** Positions as a sector pie: click a sector for a small pie of its names, a name for its details. */
+/** Positions as a sector pie: click a sector for a small pie of its tickers, a ticker for its details. */
 export default function Allocation({ holdings, risk, riskError }: { holdings: Holdings; risk: BookRisk | null; riskError: string | null }) {
   const sectors = useMemo(() => buildSectors(holdings, risk), [holdings, risk]);
   const [picked, setPicked] = useState<string | null>(null);

@@ -75,12 +75,12 @@ export default function Risk({ data, error, loading, value, horizon, onHorizon }
       <p className="ov-risk-line"><span className="k">By sector</span>{sectors.map(([s, v]) => `${s} ${pct(v.risk_share, 0)}`).join(" · ")}</p>
       <p className="ov-risk-line">
         <span className="k">Earnings</span>
-        {data.earnings.length === 0 ? "none of your names report in this window"
+        {data.earnings.length === 0 ? "none of your tickers report in this window"
           : data.earnings.map((e) => `${e.symbol} ${day(e.date)}, ${timing(e.timing)}`).join(" · ")}
       </p>
       <p className="chart-note">
         The {horizon} {horizon === 1 ? "session" : "sessions"} after the close of {day(data.as_of)}, the newest bar in the data.
-        Forecast volatilities (HAR) and correlations (QIS); "risk" is each name's share of the book's variance, "held" its share of the account.
+        Forecast volatilities (HAR) and correlations (QIS); "risk" is each ticker's share of the book's variance, "held" its share of the account.
         {missing.length > 0 && ` Not modeled (under 3 months of history): ${missing.join(", ")}.`}
       </p>
     </div>

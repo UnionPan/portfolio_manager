@@ -79,19 +79,19 @@ def check_feasible(n: int, constraints: LongOnly | LongShort, f_sum: float = 0.0
     cap = n * constraints.max_weight
     if isinstance(constraints, LongOnly):
         if cap + f_sum < 1 - 1e-9:
-            raise InfeasibleSpecError(f"fully invested needs 100%, but {n} names x max weight "
+            raise InfeasibleSpecError(f"fully invested needs 100%, but {n} tickers x max weight "
                                  f"{constraints.max_weight:.0%} = {cap:.0%} (+ {f_sum:.0%} frozen)")
         return
     lo, hi = constraints.net
     if lo > hi:
         raise InfeasibleSpecError(f"net range {lo:.0%}..{hi:.0%} is empty")
     if cap + f_sum < lo - 1e-9:
-        raise InfeasibleSpecError(f"net >= {lo:.0%} needs more than {n} names x max weight "
+        raise InfeasibleSpecError(f"net >= {lo:.0%} needs more than {n} tickers x max weight "
                              f"{constraints.max_weight:.0%} = {cap:.0%} (+ {f_sum:.0%} frozen)")
     if -cap + f_sum > hi + 1e-9:
         raise InfeasibleSpecError(f"net <= {hi:.0%} is out of reach with {f_sum:.0%} frozen")
     if f_gross + max(0.0, lo - f_sum, f_sum - hi) > constraints.gross + 1e-9:
-        raise InfeasibleSpecError(f"gross <= {constraints.gross:.0%} leaves no room: frozen names already use "
+        raise InfeasibleSpecError(f"gross <= {constraints.gross:.0%} leaves no room: frozen tickers already use "
                              f"{f_gross:.0%} and the net range needs {max(0.0, lo - f_sum, f_sum - hi):.0%} more")
 
 

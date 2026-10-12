@@ -118,7 +118,7 @@ def test_frozen_names_and_universe_resolution(market: MarketData) -> None:
     prev = pd.Series({"A1": 0.4, "NEW": 0.1, "CASH": 0.5})
     from core.engine.optimize import InfeasibleSpecError
 
-    with pytest.raises(InfeasibleSpecError, match="needs more than 3 names x max weight 20%"):
+    with pytest.raises(InfeasibleSpecError, match="needs more than 3 tickers x max weight 20%"):
         eng.decide(PortfolioSpec(universe=Universe(sectors=("Semis",)),
                                  constraints=LongShort(gross=1.0, net=(0.9, 1.0))), w_prev=prev)
     spec = PortfolioSpec(universe=Universe(sectors=("Semis",)),

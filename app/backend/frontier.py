@@ -58,7 +58,7 @@ def frontier(engine: Any, weights: dict[str, float], *, returns: Returns = "mome
     else:  # the engine's expected excess return over cash, plus cash
         mu = inputs.mu.reindex(names).fillna(0.0) * ANNUAL + rf
     if max_weight * len(names) < 1 - 1e-9:
-        raise ValueError(f"a {max_weight:.0%} cap can't hold a fully invested book of {len(names)} names; "
+        raise ValueError(f"a {max_weight:.0%} cap can't hold a fully invested book of {len(names)} tickers; "
                          f"raise it to at least {math.ceil(100 / len(names))}%")
 
     opt = PortfolioOptimizer.from_moments(mu, cov)

@@ -174,7 +174,7 @@ class Engine:
         h = spec.horizon
         symbols, dropped = self.resolve_universe(spec, view, held or set())
         if len(symbols) < 2:
-            raise ValueError(f"need at least 2 eligible names, got {symbols}")
+            raise ValueError(f"need at least 2 eligible tickers, got {symbols}")
         vol_model = self.model("vol", spec.vol_model)
         var = vol_model.forecast(view, symbols, h)
         provenance = {"vol": vol_model.describe(view, h)}

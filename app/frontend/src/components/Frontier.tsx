@@ -18,8 +18,8 @@ const DEFAULTS: FrontierParams = { returns: "momentum", risk: "forecast", lookba
 const RETURNS: [FrontierReturns, string, string][] = [
   ["momentum", "Momentum", "12-1 momentum, sized by its measured IC: the one signal with an edge, and a small one"],
   ["implied", "Your views", "What your current book implies you expect (reverse optimization)"],
-  ["historical", "Historical", "Each name's plain average return over the lookback: mostly last year's winners"],
-  ["zero", "None", "No view: every name earns the risk-free rate, so only the minimum-variance mix is meaningful"],
+  ["historical", "Historical", "Each ticker's plain average return over the lookback: mostly last year's winners"],
+  ["zero", "None", "No view: every ticker earns the risk-free rate, so only the minimum-variance mix is meaningful"],
 ];
 const RISK: [FrontierRisk, string, string][] = [
   ["forecast", "Forecast", "HAR volatilities x QIS correlations, the engine's default (checked live every day)"],
@@ -117,8 +117,8 @@ export default function Frontier() {
             <button key={k} className={`chip ${params.risk === k ? "on" : ""}`} title={title} onClick={() => set({ risk: k })}>{label}</button>
           ))}
         </div>
-        <label className="fr-cap" title="The most any one name may hold, as a share of the portfolio">
-          <span className="fr-label">Max per name</span>
+        <label className="fr-cap" title="The most any one ticker may hold, as a share of the portfolio">
+          <span className="fr-label">Max per ticker</span>
           <input type="range" min={data ? Math.ceil(100 / data.n_names) / 100 : 0.05} max={1} step={0.01} value={params.max_weight}
                  onChange={(e) => set({ max_weight: Number(e.target.value) })} />
           <span className="fr-cap-value">{pct(params.max_weight)}</span>
@@ -193,15 +193,15 @@ export default function Frontier() {
   const excluded = data ? Object.entries(data.not_modeled) : [];
   return (
     <div className="panel ov-frontier">
-      <h2>Efficient frontier · your names</h2>
+      <h2>Efficient frontier · your tickers</h2>
       {controls}
       {error && data && <p className="error">{error} (showing the last frontier)</p>}
       {body}
       {data && (
         <p className="chart-note">
-          Each point on the amber curve is a long-only mix of the names you hold, the least volatile for its expected return.
+          Each point on the amber curve is a long-only mix of the tickers you hold, the least volatile for its expected return.
           The dashed line runs from the risk-free rate ({pct(data.rf, 2)}) through the max-Sharpe mix; its slope
-          {data.cml ? ` is that mix's Sharpe ratio, ${data.cml.sharpe.toFixed(2)}` : " needs a name expected to beat cash"}; past
+          {data.cml ? ` is that mix's Sharpe ratio, ${data.cml.sharpe.toFixed(2)}` : " needs a ticker expected to beat cash"}; past
           that point it means borrowing to hold more of the mix. Your account sits at its {data.account.leverage.toFixed(2)}x leverage
           {data.account.sharpe != null ? ` (Sharpe ${data.account.sharpe.toFixed(2)})` : ""}; the hollow dot is the same positions without margin.
           {excluded.length > 0 && ` Left out (under 3 months of history): ${excluded.map(([s, w]) => `${s} ${pct(w, 1)}`).join(", ")}.`}

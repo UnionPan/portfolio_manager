@@ -69,7 +69,7 @@ function fromDraft(d: Draft): EngineSpec | string {
   if (d.spec.universe.mode === "sectors" && d.spec.universe.sectors.length === 0) return "Pick at least one sector.";
   if (topN != null && !(topN >= 2)) return "Top N needs a whole number of at least 2.";
   if (!(gamma > 0)) return "Risk aversion must be a positive number.";
-  if (!(cap > 0 && cap <= 100)) return "Max per name must be between 0% and 100%.";
+  if (!(cap > 0 && cap <= 100)) return "Max per ticker must be between 0% and 100%.";
   if (d.spec.constraints.kind === "long_short") {
     if (!(gross > 0)) return "Gross must be a positive percentage.";
     if (!(netMin <= netMax)) return "Net min must not exceed net max.";
@@ -153,14 +153,14 @@ function SpecPanel({ options, draft, setDraft, onRun, running, error }: {
       <div className="opt-row">
         <span className="opt-key">Universe</span>
         <Chips values={["held", "sectors", "all"]} value={s.universe.mode}
-               label={(v) => ({ held: "Held names", sectors: "Sectors", all: "Whole universe" })[v]}
+               label={(v) => ({ held: "Held tickers", sectors: "Sectors", all: "Whole universe" })[v]}
                onChange={(mode) => setUniverse(() => ({ mode }))} />
         {s.universe.mode !== "held" && (
           <>
             <PctInput label="Top N by liquidity" value={draft.topN} suffix="" onChange={setText("topN")} />
             <label className="vol-check">
               <input type="checkbox" checked={s.universe.include_held}
-                     onChange={(e) => setUniverse(() => ({ include_held: e.target.checked }))} /> include held names
+                     onChange={(e) => setUniverse(() => ({ include_held: e.target.checked }))} /> include held tickers
             </label>
           </>
         )}
@@ -205,7 +205,7 @@ function SpecPanel({ options, draft, setDraft, onRun, running, error }: {
             <PctInput label="Net max" value={draft.netMax} onChange={setText("netMax")} />
           </>
         )}
-        <PctInput label="Max per name" value={draft.maxWeight} onChange={setText("maxWeight")} />
+        <PctInput label="Max per ticker" value={draft.maxWeight} onChange={setText("maxWeight")} />
         <PctInput label={<>Risk aversion <span className="greek">γ</span></>} value={draft.gamma} suffix=""
                   title="Trade-off between expected return and variance over the holding window"
                   onChange={setText("gamma")} />
@@ -276,7 +276,7 @@ function Summary({ d }: { d: EngineDecision }) {
 function ProposalTable({ rows }: { rows: EngineRow[] }) {
   return (
     <div className="panel opt-table">
-      <h2>Proposed book · why each name moves</h2>
+      <h2>Proposed book · why each ticker moves</h2>
       <div className="vol-table-wrap">
         <table className="vol-table opt-rows">
           <thead>
