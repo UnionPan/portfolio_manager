@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -97,9 +96,10 @@ def mlflow_step(apply: bool) -> int:
                           f"--project={PROJECT}"], capture_output=True, text=True, check=True).stdout.strip()
     # the URI reaches `mlflow gc` through this child's environment only: not in argv, not printed
     code = ("import os, sys; from mlflow.cli import gc; "
-            "sys.argv = ['mlflow-gc', '--backend-store-uri', os.environ['PM_MLFLOW_DB_URI'], '--older-than', '0d']; gc()")
-    result = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PM_MLFLOW_DB_URI": uri},
-                            capture_output=True, text=True)
+            "sys.argv = ['mlflow-gc', '--backend-store-uri', os.environ['PM_MLFLOW_DB_URI']]; gc()")
+    # the Postgres driver the MLflow server image installs (pipeline/gcp/mlflow/Dockerfile), for this run only
+    result = subprocess.run(["uv", "run", "--with", "psycopg[binary]>=3.2", "python", "-c", code],
+                            cwd=ROOT, env={**os.environ, "PM_MLFLOW_DB_URI": uri}, capture_output=True, text=True)
     print("   " + (result.stdout + result.stderr).replace(uri, "<mlflow-db-uri>").strip()[-1500:].replace("\n", "\n   "))
     return result.returncode
 
