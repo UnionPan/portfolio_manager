@@ -42,7 +42,7 @@ def main() -> int:
     client.login(force=args.force)
 
     holdings = client.get_holdings()
-    cash = client.reconciled_cash(holdings)
+    cash = client.reconciled_cash()
     profile_cash = client.get_cash()
 
     print(f"\n  {len(holdings)} positions, ${cash:,.2f} cash")

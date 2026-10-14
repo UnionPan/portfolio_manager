@@ -232,20 +232,6 @@ class RobinhoodClient:
         self.login()
         return dict(self._rh.load_portfolio_profile() or {})
 
-    def get_total_equity(self) -> float | None:
-        """The account's total value as Robinhood shows it (positions + cash, short-sale
-        proceeds included), or None if the profile lacks it. Like robin_stocks'
-        build_holdings, the extended-hours figure wins when it is newer and larger."""
-        prof = self.get_portfolio_profile()
-        values = []
-        for key in ("equity", "extended_hours_equity"):
-            try:
-                if prof.get(key) not in (None, ""):
-                    values.append(float(prof[key]))
-            except (TypeError, ValueError):
-                continue
-        return max(values) if values else None
-
     def get_cash(self) -> float:
         """Just the cash balance, as a float in USD. On a margin account with shorts this
         field leaves out the short-sale proceeds; positions.csv uses reconciled_cash()."""
@@ -332,18 +318,22 @@ class RobinhoodClient:
                                "cost basis unknown")
         return prices
 
-    def reconciled_cash(self, holdings: pd.DataFrame) -> float:
-        """Cash such that positions + cash = the account value Robinhood reports: total
-        equity minus the net value of the positions at the same prices. The account
-        profile's `cash` leaves out short-sale proceeds (and can lag), which understated
-        a long/short account by about the size of its shorts. Falls back to that field
-        if the portfolio profile has no equity."""
-        total = self.get_total_equity()
-        if total is None:
-            logger.warning("no total equity in the portfolio profile; using the account's cash field")
-            return self.get_cash()
-        net_positions = float((holdings["shares"] * holdings["last_price"]).sum()) if len(holdings) else 0.0
-        return total - net_positions
+    def reconciled_cash(self) -> float:
+        """The account's cash as Robinhood itself splits it: total equity minus the positions'
+        market value, both from one snapshot of the portfolio profile (net of shorts, so
+        short-sale proceeds are in it, which the account profile's `cash` leaves out).
+
+        Both figures come at the same prices, so the result doesn't depend on when it runs. Mixing
+        the profile's total with prices from elsewhere put the after-hours move into cash.
+        Falls back to the account profile's `cash` if the portfolio profile lacks the figures."""
+        prof = self.get_portfolio_profile()
+        for equity_key, value_key in (("equity", "market_value"), ("extended_hours_equity", "extended_hours_market_value")):
+            try:
+                return float(prof[equity_key]) - float(prof[value_key])
+            except (KeyError, TypeError, ValueError):
+                continue
+        logger.warning("no equity and market value in the portfolio profile; using the account's cash field")
+        return self.get_cash()
 
     def refresh_positions_csv(
         self,
@@ -365,7 +355,7 @@ class RobinhoodClient:
         path.parent.mkdir(parents=True, exist_ok=True)
 
         holdings = self.get_holdings()
-        cash = self.reconciled_cash(holdings) if include_cash else 0.0
+        cash = self.reconciled_cash() if include_cash else 0.0
         today = date.today().isoformat()
 
         out = pd.DataFrame(

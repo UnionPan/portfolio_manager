@@ -248,7 +248,8 @@ def test_positions_csv_value_matches_the_account_with_shorts(fake_rh: MagicMock,
     fake_rh.load_account_profile.return_value = {"cash": "-5000.00"}       # proceeds of 2,568.20 missing
     true_cash = -5000.00 + 2568.20
     equity = 100 * 200.0 - 10 * 265.0 + true_cash
-    fake_rh.load_portfolio_profile.return_value = {"equity": f"{equity:.2f}", "extended_hours_equity": None}
+    fake_rh.load_portfolio_profile.return_value = {"equity": f"{equity:.2f}", "extended_hours_equity": None,
+                                                   "market_value": f"{equity - true_cash:.2f}"}   # net of the short
     fake_rh.get_all_stock_orders.return_value = []  # no history to rebuild the short's price from
     client = RobinhoodClient()
     client._logged_in = True
@@ -316,13 +317,31 @@ def test_fifo_average_price() -> None:
     assert np.isnan(fifo_average_price([], -10))
 
 
-def test_total_equity_prefers_the_newer_extended_hours_figure(fake_rh: MagicMock) -> None:
-    fake_rh.load_portfolio_profile.return_value = {"equity": "1000.00", "extended_hours_equity": "1010.00"}
+def test_cash_does_not_move_with_after_hours_prices(fake_rh: MagicMock, tmp_path: Path) -> None:
+    """After the close: the profile's regular figures are at the 4:00 prices, the extended ones at
+    after-hours prices, and robin_stocks prices the holdings after hours. Cash is the same in both
+    of Robinhood's snapshots; the old reconciliation mixed one's total with the other's prices and
+    put the after-hours move into cash (2026-10-14: $1,369 too much)."""
+    fake_rh.build_holdings.return_value = _sample_holdings()      # priced after hours
+    true_cash = -3000.0
+    regular_mv, after_hours_mv = 26_000.0, 25_000.0                # positions fell 1,000 after hours
+    fake_rh.load_portfolio_profile.return_value = {
+        "equity": f"{regular_mv + true_cash:.2f}", "market_value": f"{regular_mv:.2f}",
+        "extended_hours_equity": f"{after_hours_mv + true_cash:.2f}",
+        "extended_hours_market_value": f"{after_hours_mv:.2f}"}
     client = RobinhoodClient()
     client._logged_in = True
-    assert client.get_total_equity() == pytest.approx(1010.0)
+    assert client.reconciled_cash() == pytest.approx(true_cash)
+    client.refresh_positions_csv(path=tmp_path / "positions.csv")
+    assert Portfolio.from_csv(tmp_path / "positions.csv").cash == pytest.approx(true_cash)
+
+
+def test_cash_falls_back_to_the_account_field_without_a_portfolio_profile(fake_rh: MagicMock) -> None:
     fake_rh.load_portfolio_profile.return_value = {}
-    assert client.get_total_equity() is None
+    fake_rh.load_account_profile.return_value = {"cash": "-250.00"}
+    client = RobinhoodClient()
+    client._logged_in = True
+    assert client.reconciled_cash() == pytest.approx(-250.0)
 
 
 # ---- the backend's login: a saved session or a clear error, never a prompt ---- #
