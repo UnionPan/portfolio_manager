@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pipeline"))
 boto3 = pytest.importorskip("boto3")
 moto = pytest.importorskip("moto")
 
-from pm_pipeline import audit, collectors, fred, handlers, lake, market  # noqa: E402
+from pm_pipeline import audit, collectors, fred, handlers, lake, market, net  # noqa: E402
 from pm_pipeline.robinhood import (  # noqa: E402
     McpClient,
     RobinhoodAuthError,
@@ -790,7 +790,6 @@ def test_daily_history_keeps_the_replaced_table_and_alarms_when_old_bars_change(
 
 
 def test_universe_and_dividends_keep_the_replaced_table_only_when_rows_change(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
-    from pm_pipeline import dividends as divs
 
     lk = pipeline["deps"].lake
     handlers.end_of_day({"dates": ["2026-09-25"]})
@@ -798,7 +797,7 @@ def test_universe_and_dividends_keep_the_replaced_table_only_when_rows_change(pi
     handlers.end_of_day({"dates": ["2026-09-25"]})
     assert lk.history_versions(lake.UNIVERSE) == []
 
-    monkeypatch.setattr(divs, "_sleep", lambda s: None)
+    monkeypatch.setattr(net, "_sleep", lambda s: None)
     paid = [("2026-06-20", 1.8)]
     pipeline["deps"].http = lambda method, url, headers, body: (200, {}, _yahoo(paid))
     handlers.dividends({})
@@ -868,7 +867,7 @@ def test_dividends_fetch_parses_ex_dates_and_retries(monkeypatch: pytest.MonkeyP
             return 429, {}, b"slow down"
         return 200, {}, _yahoo([("2024-02-09", 0.95), ("2015-11-10", 0.73)])
 
-    monkeypatch.setattr(divs, "_sleep", lambda s: None)
+    monkeypatch.setattr(net, "_sleep", lambda s: None)
     now = datetime(2026, 10, 6, 12, tzinfo=UTC)
     rows = divs.fetch_dividends("BRK.B", date(2016, 1, 1), date(2026, 10, 6), now, transport=transport)
     assert "/chart/BRK-B?" in calls[0] and len(calls) == 2           # dash for share classes; one retry
@@ -880,9 +879,8 @@ def test_dividends_fetch_parses_ex_dates_and_retries(monkeypatch: pytest.MonkeyP
 
 
 def test_dividends_handler_writes_and_carries_over_failures(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
-    from pm_pipeline import dividends as divs
 
-    monkeypatch.setattr(divs, "_sleep", lambda s: None)
+    monkeypatch.setattr(net, "_sleep", lambda s: None)
     state = {"fail": set()}
 
     def transport(method, url, headers, body):
