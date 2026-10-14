@@ -7,7 +7,7 @@
 2. Queries: the same SQL on Athena (AWS) and BigQuery (GCP), per table:
    row counts, distinct keys, date ranges, sums.
 
-Needs `aws login` (AWS side) and gcloud credentials for the GCP project.
+Needs `aws login` (AWS side) and the Google credentials in .env (GCP side).
 Exits non-zero on any mismatch. Note the mirror syncs daily at 12:30 UTC, so
 right after an AWS job writes, the two sides differ until the next sync
 (run it on demand: gcloud transfer jobs run <job> --project <project>).
@@ -16,8 +16,6 @@ right after an AWS job writes, the two sides differ until the next sync
 from __future__ import annotations
 
 import argparse
-import json
-import subprocess
 import sys
 from pathlib import Path
 
@@ -61,16 +59,14 @@ def s3_files(bucket: str) -> dict[str, tuple[int, int]]:
 
 
 def gcs_files() -> dict[str, tuple[int, int]]:
-    raw = subprocess.run(
-        ["gcloud", "storage", "objects", "list", f"gs://{GCS_BUCKET}/**",
-         f"--project={GCP_PROJECT}", "--format=json(name,size)"],
-        check=True, capture_output=True, text=True).stdout
+    from google.cloud import storage
+
     out: dict[str, list[int]] = {t: [0, 0] for t in TABLES}
-    for o in json.loads(raw or "[]"):
-        t = o["name"].split("/", 1)[0]
+    for o in storage.Client(project=GCP_PROJECT).list_blobs(GCS_BUCKET):
+        t = o.name.split("/", 1)[0]
         if t in out:
             out[t][0] += 1
-            out[t][1] += int(o["size"])
+            out[t][1] += o.size
     return {t: (n, b) for t, (n, b) in out.items()}
 
 
@@ -82,13 +78,10 @@ def athena(sql: str) -> dict[str, str]:
 
 
 def bigquery(sql: str) -> dict[str, str]:
-    proc = subprocess.run(
-        ["bq", f"--project_id={GCP_PROJECT}", f"--dataset_id={GCP_PROJECT}:{BQ_DATASET}", "query",
-         "--nouse_legacy_sql", "--format=json", sql],
-        capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RuntimeError(f"BigQuery: {(proc.stdout or proc.stderr).strip()[:400]}")
-    return {k: _norm(v) for k, v in json.loads(proc.stdout)[0].items()}
+    from core import bq
+
+    row = bq.query(sql.replace(" FROM ", f" FROM {BQ_DATASET}.")).iloc[0].to_dict()
+    return {k: _norm(v) for k, v in row.items()}
 
 
 def _norm(v: object) -> str:
