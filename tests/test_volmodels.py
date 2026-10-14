@@ -242,3 +242,15 @@ def test_ewma_on_a_panel_scales_each_row_by_its_horizon() -> None:
     f = vm.ewma_forecast(panel, lam=0.5)
     assert f[panel["horizon"] == 1].tolist() == pytest.approx([1.0, 1.5, 2.75])
     assert f[panel["horizon"] == 3].tolist() == pytest.approx([3.0, 4.5, 8.25])
+
+
+def test_a_sector_too_small_to_fit_borrows_the_all_stocks_fit() -> None:
+    """A one-name sector of a recent listing (FactSet's sectors have them): 60 rows can't fit a
+    regression or a smearing factor, so both come from all stocks."""
+    v = pd.concat([_simulate_har("OLD", (-1.0, 0.3, 0.3, 0.25), 1500, 8),
+                   _simulate_har("NEW", (-1.0, 0.3, 0.3, 0.25), 90, 9)])
+    ds = vm.har_features(v, horizon=3)
+    fit = vm.fit_har(ds, {"OLD": "Tech", "NEW": "Chemicals"}, pooling="sector").coefs.set_index("symbol")
+    everyone = vm.fit_har(ds, {}, pooling="sector").coefs.set_index("symbol")   # one group: all stocks
+    assert fit.loc["NEW", "b_d"] == pytest.approx(everyone.loc["NEW", "b_d"])
+    assert fit.loc["NEW", "smear"] == pytest.approx(everyone.loc["NEW", "smear"])   # the all-stocks factor

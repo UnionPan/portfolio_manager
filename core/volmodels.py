@@ -291,11 +291,14 @@ def fit_har(train: pd.DataFrame, sectors: dict[str, str] | None = None, *,
     sectors = sectors or {}
     sector_of = df["symbol"].map(lambda s: sectors.get(s, "_all"))
     global_beta = _ols(df)
-    sector_beta = {sec: _ols(g) if len(g) >= min_obs else global_beta
-                   for sec, g in df.groupby(sector_of)}
-    # A stock with too little history borrows its sector's smearing factor along with
-    # its coefficients: estimated from a handful of residuals it is mostly noise.
-    sector_smear = {sec: _smear(g, sector_beta[sec]) for sec, g in df.groupby(sector_of)}
+    global_smear = _smear(df, global_beta)
+    groups = dict(list(df.groupby(sector_of)))
+    # A sector with too few rows for its own regression borrows the all-stocks fit, smearing
+    # factor included; a stock with too little history borrows its sector's. Estimated from
+    # a handful of residuals, either would be mostly noise.
+    sector_beta = {sec: _ols(g) if len(g) >= min_obs else global_beta for sec, g in groups.items()}
+    sector_smear = {sec: _smear(g, sector_beta[sec]) if len(g) >= min_obs else global_smear
+                    for sec, g in groups.items()}
 
     rows = []
     for sym, g in df.groupby("symbol"):
