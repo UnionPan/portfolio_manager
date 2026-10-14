@@ -290,6 +290,18 @@ def test_short_interest_pages_through_results(monkeypatch: pytest.MonkeyPatch) -
                                       transport=lambda *a: (204, {}, b"")) == []
 
 
+def test_short_interest_asks_in_windows() -> None:
+    windows = []
+
+    def transport(method, url, headers, body):
+        r = json.loads(body)["dateRangeFilters"][0]
+        windows.append((r["startDate"], r["endDate"]))
+        return 204, {}, b""
+
+    finra.fetch_short_interest(["AAA"], date(2025, 1, 1), date(2025, 12, 31), NOW, transport=transport)
+    assert windows == [("2025-01-01", "2025-06-29"), ("2025-06-30", "2025-12-26"), ("2025-12-27", "2025-12-31")]
+
+
 def test_analyst_ratings_skip_symbols_without_coverage() -> None:
     rows = collectors.fetch_analyst_ratings(FakeRatings(), ["AAA", "BRK.B"], date(2026, 10, 14), NOW)
     assert [r["symbol"] for r in rows] == ["AAA"]

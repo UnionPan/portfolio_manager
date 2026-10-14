@@ -12,7 +12,7 @@ replaced table under history/ when that happens.
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from pm_pipeline import net
@@ -20,7 +20,8 @@ from pm_pipeline.robinhood import Transport, urllib_transport
 
 URL = "https://api.finra.org/data/group/otcMarket/name/consolidatedShortInterest"
 HEADERS = {"Content-Type": "application/json", "Accept": "application/json"}
-PAGE = 5000  # the API's largest page
+PAGE = 5000         # the API's largest page
+WINDOW_DAYS = 180   # one query per window: a multi-year query for the whole universe times out
 
 
 def _int(v: Any) -> int | None:
@@ -34,6 +35,16 @@ def _float(v: Any) -> float | None:
 def fetch_short_interest(symbols: list[str], start: date, end: date, ingested_at: datetime,
                          transport: Transport = urllib_transport) -> list[dict[str, Any]]:
     """Every settlement date in [start, end] for `symbols`, one row per symbol and date."""
+    rows = []
+    while start <= end:
+        last = min(end, start + timedelta(days=WINDOW_DAYS - 1))
+        rows += _fetch_window(symbols, start, last, ingested_at, transport)
+        start = last + timedelta(days=1)
+    return rows
+
+
+def _fetch_window(symbols: list[str], start: date, end: date, ingested_at: datetime,
+                  transport: Transport) -> list[dict[str, Any]]:
     rows, offset = [], 0
     while True:
         query = {"limit": PAGE, "offset": offset,
