@@ -25,9 +25,10 @@ _DATA_VERSIONS: dict[str, Any] = {}
 
 
 def record_data(*sources: Any) -> dict[str, Any]:
-    """Remember which version of each table this job read, from DataFrames (their
-    attrs["data_versions"]) or {table: DataVersion} mappings. Every run started afterwards carries
-    them as tags `data.<table>`, so `--data-as-of <version>` repeats the run on the same data."""
+    """Remember what this job read, from DataFrames (their attrs["data_versions"]) or
+    {table: DataVersion} mappings. Every run started afterwards carries tags `data.<table>` (live
+    or the history copy read), `data.read_at` and `data.end` (the newest bar), so
+    `--data-as-of <data.read_at> --data-end <data.end>` repeats the run on the same data."""
     for src in sources:
         found = src.attrs.get("data_versions", {}) if hasattr(src, "attrs") else src
         _DATA_VERSIONS.update(found or {})
@@ -65,6 +66,10 @@ def context_tags() -> dict[str, str]:
     if commit := os.environ.get("GIT_COMMIT"):  # baked into the job image at build time
         tags["mlflow.source.git.commit"] = commit
     tags.update({f"data.{t}": v.version for t, v in _DATA_VERSIONS.items()})
+    if reads := [v.read_at for v in _DATA_VERSIONS.values() if v.read_at]:
+        tags["data.read_at"] = min(reads)
+    if (bars := _DATA_VERSIONS.get("bars_1d")) and bars.last:
+        tags["data.end"] = bars.last
     return tags
 
 

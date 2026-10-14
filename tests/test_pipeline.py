@@ -737,23 +737,32 @@ def test_diff_daily_sorts_changes_by_kind(monkeypatch: pytest.MonkeyPatch) -> No
     assert not audit.needs_attention(quiet) and quiet["added"] == 1
 
 
-def test_daily_history_keeps_a_version_only_when_the_data_changed(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
-    lk = pipeline["deps"].lake
-    first = handlers.daily_history({})["snapshot"]
-    assert first == "2026-09-28T150000Z" and lk.snapshot_versions(lake.DAILY) == [first]
-    assert lk.get(lake.snapshot_key(lake.DAILY, first)).num_rows == 5
+def test_existing_rows_changed_ignores_added_rows_order_and_ingest_time() -> None:
+    days = [date(2026, 9, d) for d in (21, 22, 23)]
+    base = [("AAA", d, 10.0, 11.0, 9.0, 10.5, 1000) for d in days[:2]]
+    key = lake.HISTORY_TABLES[lake.DAILY]
+    prev = _bars(base)
+    assert not lake.existing_rows_changed(prev, _bars([*base, ("AAA", days[2], 1.0, 1.0, 1.0, 1.0, 1)]), key)
+    assert not lake.existing_rows_changed(prev, _bars(base[::-1]), key)
+    assert lake.existing_rows_changed(prev, _bars([base[0], ("AAA", days[1], 10.0, 11.0, 9.0, 10.6, 1000)]), key)
+    assert lake.existing_rows_changed(prev, _bars(base[:1]), key)
 
-    pipeline["now"]["t"] += timedelta(hours=1)          # same bars, new ingested_at, other row order
+
+def test_daily_history_keeps_nothing_on_a_normal_day(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
+    lk = pipeline["deps"].lake
+    assert handlers.daily_history({})["history_kept"] is None       # first run: nothing to replace
+    pipeline["now"]["t"] += timedelta(hours=1)                       # same bars, new ingested_at, other row order
     original = collectors.fetch_daily_bars
     monkeypatch.setattr(collectors, "fetch_daily_bars", lambda *a, **k: (lambda r: (r[0][::-1], r[1]))(original(*a, **k)))
     out = handlers.daily_history({})
-    assert out["snapshot"] is None and out["changes"] == "0 rows added"
-    assert lk.snapshot_versions(lake.DAILY) == [first]
+    assert out["history_kept"] is None and out["changes"] == "0 rows added"
+    assert lk.history_versions(lake.DAILY) == [] and not lk.keys("audit/")
 
 
-def test_daily_history_alarms_after_saving_when_old_bars_change(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_daily_history_keeps_the_replaced_table_and_alarms_when_old_bars_change(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
     lk = pipeline["deps"].lake
-    first = handlers.daily_history({})["snapshot"]
+    handlers.daily_history({})
+    before = lk.get(lake.DAILY_FILE)
     original = collectors.fetch_daily_bars
 
     def restated(*a, **k):
@@ -768,37 +777,39 @@ def test_daily_history_alarms_after_saving_when_old_bars_change(pipeline, monkey
     pipeline["now"]["t"] += timedelta(hours=1)
     with pytest.raises(handlers.HistoryChangedError, match="HISTORY RESTATED: 2 rows from 2026-09-24"):
         handlers.daily_history({})
-    versions = lk.snapshot_versions(lake.DAILY)
-    assert len(versions) == 2 and versions[0] == first
-    # the new data was saved, and the old version is still there to roll back to
-    new_close = {r["symbol"]: r["close"] for r in lk.get(lake.DAILY_FILE).to_pylist() if r["date"] == date(2026, 9, 24)}
-    old_close = {r["symbol"]: r["close"] for r in lk.get(lake.snapshot_key(lake.DAILY, first)).to_pylist()
-                 if r["date"] == date(2026, 9, 24)}
-    assert all(new_close[s] == old_close[s] + 0.5 for s in ("AAA", "SPY"))
-    report = json.loads(lk.s3.get_object(Bucket=BUCKET, Key=f"audit/bars_1d/{versions[1]}.json")["Body"].read())
+    (kept,) = lk.history_versions(lake.DAILY)
+    assert kept == "2026-09-28T160000Z"                              # named by when it was replaced
+    assert lk.get(lake.history_key(lake.DAILY, kept)).equals(before)  # the old table, byte for byte
+    def closes(t: pa.Table) -> dict[str, float]:
+        return {r["symbol"]: r["close"] for r in t.to_pylist() if r["date"] == date(2026, 9, 24)}
+
+    old_close, new_close = closes(before), closes(lk.get(lake.DAILY_FILE))
+    assert new_close == {s: c + 0.5 for s, c in old_close.items()}        # the new values are live
+    report = json.loads(lk.s3.get_object(Bucket=BUCKET, Key=f"audit/bars_1d/{kept}.json")["Body"].read())
     assert set(report["restated"]) == {"AAA", "SPY"}
 
 
-def test_universe_and_dividends_keep_versions(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_universe_and_dividends_keep_the_replaced_table_only_when_rows_change(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
     from pm_pipeline import dividends as divs
 
     lk = pipeline["deps"].lake
     handlers.end_of_day({"dates": ["2026-09-25"]})
     pipeline["now"]["t"] += timedelta(days=1)            # a new snapshot_date, same members
     handlers.end_of_day({"dates": ["2026-09-25"]})
-    assert len(lk.snapshot_versions(lake.UNIVERSE)) == 1
+    assert lk.history_versions(lake.UNIVERSE) == []
 
     monkeypatch.setattr(divs, "_sleep", lambda s: None)
     paid = [("2026-06-20", 1.8)]
     pipeline["deps"].http = lambda method, url, headers, body: (200, {}, _yahoo(paid))
     handlers.dividends({})
-    pipeline["now"]["t"] += timedelta(days=1)
-    handlers.dividends({})                               # nothing new
-    assert len(lk.snapshot_versions(lake.DIVIDENDS)) == 1
-    paid.append(("2026-09-19", 1.9))
+    paid.append(("2026-09-19", 1.9))                     # a new ex-date: only added
     pipeline["now"]["t"] += timedelta(days=1)
     handlers.dividends({})
-    assert len(lk.snapshot_versions(lake.DIVIDENDS)) == 2
+    assert lk.history_versions(lake.DIVIDENDS) == []
+    paid[0] = ("2026-06-20", 1.85)                       # a past amount corrected
+    pipeline["now"]["t"] += timedelta(days=1)
+    handlers.dividends({})
+    assert len(lk.history_versions(lake.DIVIDENDS)) == 1
 
 
 def test_token_keeper_during_session_checks_previous_day(pipeline) -> None:

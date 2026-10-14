@@ -239,7 +239,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--horizons", type=int, nargs="+", default=list(cv.HORIZONS))
     ap.add_argument("--start", default=None, help=f"score: {BACKFILL_START}; backtest: {settings.EVAL_START}")
     ap.add_argument("--data-as-of", default=None,
-                    help="read the data kept on this day, or this exact version (e.g. 2026-10-12T110512Z), to repeat a past run; see the run's data.* tags")
+                    help="read the data as it was at this UTC time (a past run's data.read_at tag)")
+    ap.add_argument("--data-end", default=None, help="the last bar date to read (a past run's data.end tag)")
     args = ap.parse_args(argv)
 
     tracking.setup_logging()
@@ -247,7 +248,7 @@ def main(argv: list[str] | None = None) -> None:
     tracking.connect()
     from core.engine import Engine
 
-    engine = Engine.from_bigquery(data_as_of=args.data_as_of)
+    engine = Engine.from_bigquery(data_as_of=args.data_as_of, data_end=args.data_end)
     tracking.record_data(engine.market.data_versions)
     log.info("market data: %d symbols, sessions %s..%s", engine.market.total_returns.shape[1],
              engine.market.session(engine.market.sessions[0]).date(), engine.market.session().date())

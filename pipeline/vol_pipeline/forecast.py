@@ -107,14 +107,15 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--out", default=settings.FORECASTS_URI)
     ap.add_argument("--horizons", default=",".join(map(str, settings.HORIZONS)))
     ap.add_argument("--data-as-of", default=None,
-                    help="read the data kept on this day, or this exact version (e.g. 2026-10-12T110512Z), to repeat a past run; see the run's data.* tags")
+                    help="read the data as it was at this UTC time (a past run's data.read_at tag)")
+    ap.add_argument("--data-end", default=None, help="the last bar date to read (a past run's data.end tag)")
     args = ap.parse_args(argv)
 
     tracking.setup_logging()
     tracking.load_dotenv()
     tracking.connect()
     start = dt.date.today() - dt.timedelta(days=settings.FORECAST_LOOKBACK_DAYS)
-    daily = data.daily_bars(start=start, source=args.source, as_of=args.data_as_of)
+    daily = data.daily_bars(start=start, source=args.source, as_of=args.data_as_of, end=args.data_end)
     tracking.record_data(daily)
     run(daily, out=args.out, horizons=tuple(int(h) for h in args.horizons.split(",")))
 

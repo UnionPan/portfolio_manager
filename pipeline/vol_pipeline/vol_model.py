@@ -1,4 +1,4 @@
-"""The registered model "vol-har" as an MLflow pyfunc (models-from-code).
+"""The registered models "vol-har-h<H>" (one per holding horizon) as an MLflow pyfunc (models-from-code).
 
 MLflow stores this file with each model version, together with a copy of
 core/volmodels.py packaged as `volcore` (code_paths) and the fitted

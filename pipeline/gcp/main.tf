@@ -21,8 +21,8 @@ locals {
     dividends   = { partitioned = false, description = "Cash dividends since 2016: ex-date and amount on today's share basis (Yahoo Finance)" }
   }
 
-  # tables rewritten in place: every version is kept under snapshots/<table>/version=<UTC time>/
-  # (pm_pipeline.lake.SNAPSHOT_TABLES), queryable as pm_lake.<table>_versions
+  # tables rewritten in place: a rewrite that changes past rows keeps the table it replaced under
+  # history/<table>/replaced=<UTC time>/ (pm_pipeline.lake.HISTORY_TABLES), queryable as pm_lake.<table>_history
   versioned = ["bars_1d", "universe", "dividends"]
 
   start = [for p in split("-", var.sync_start_date) : tonumber(p)]
@@ -68,7 +68,7 @@ resource "google_storage_transfer_job" "s3_mirror" {
       bucket_name = google_storage_bucket.mirror.name
     }
     object_conditions {
-      include_prefixes = concat([for t in keys(local.tables) : "${t}/"], ["snapshots/"])
+      include_prefixes = concat([for t in keys(local.tables) : "${t}/"], ["history/"])
     }
     transfer_options {
       overwrite_when = "DIFFERENT"
@@ -135,13 +135,13 @@ resource "google_bigquery_table" "lake" {
   }
 }
 
-# Every kept version of the tables rewritten in place: read one with WHERE version = '...'
-# (core.bq.daily_bars(as_of=...) picks the newest version written on or before a date).
-resource "google_bigquery_table" "versions" {
+# The tables as they were before a rewrite changed past rows: read one with WHERE replaced = '...'
+# (core.bq readers with as_of= pick the copy that was live then, else the live table).
+resource "google_bigquery_table" "history" {
   for_each            = toset(local.versioned)
   dataset_id          = google_bigquery_dataset.lake.dataset_id
-  table_id            = "${each.key}_versions"
-  description         = "Every version of ${each.key}, as written (version = UTC write time, e.g. 2026-10-12T110512Z)"
+  table_id            = "${each.key}_history"
+  description         = "${each.key} as it was before each rewrite that changed past rows (replaced = UTC time of that rewrite)"
   deletion_protection = false
   labels              = local.labels
 
@@ -149,12 +149,12 @@ resource "google_bigquery_table" "versions" {
     source_format = "PARQUET"
     autodetect    = false
     schema        = file("${path.module}/schemas/${each.key}.json")
-    source_uris   = ["gs://${google_storage_bucket.mirror.name}/snapshots/${each.key}/*"]
+    source_uris   = ["gs://${google_storage_bucket.mirror.name}/history/${each.key}/*"]
 
     hive_partitioning_options {
       mode                     = "CUSTOM"
-      source_uri_prefix        = "gs://${google_storage_bucket.mirror.name}/snapshots/${each.key}/{version:STRING}"
-      require_partition_filter = true # never scan every version by accident
+      source_uri_prefix        = "gs://${google_storage_bucket.mirror.name}/history/${each.key}/{replaced:STRING}"
+      require_partition_filter = true # never scan every copy by accident
     }
   }
 }

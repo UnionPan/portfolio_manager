@@ -64,12 +64,12 @@ class MarketData:
 
     @classmethod
     def from_bigquery(cls, *, start: str | dt.date | None = None, quotes_from: str | None = None,
-                      data_as_of: str | dt.date | None = None) -> MarketData:
-        """Everything the engine reads, as kept on `data_as_of` (core.bq: Versions; None = newest)."""
+                      data_as_of: str | dt.date | None = None, data_end: str | dt.date | None = None) -> MarketData:
+        """Everything the engine reads, as it was at `data_as_of` and through `data_end` (core.bq: Versions)."""
         from core import bq
 
         quotes = bq.quotes(start=quotes_from, as_of=data_as_of)
-        frames = [bq.daily_bars(start=start, as_of=data_as_of), bq.universe(as_of=data_as_of),
+        frames = [bq.daily_bars(start=start, end=data_end, as_of=data_as_of), bq.universe(as_of=data_as_of),
                   bq.dividends(as_of=data_as_of), quotes]
         versions = {t: v for f in frames for t, v in f.attrs.get("data_versions", {}).items()}
         return cls(bars=frames[0], universe=frames[1], dividends=frames[2],

@@ -203,15 +203,15 @@ Model files are read from GCS with the credentials in `.env` (`GOOGLE_APPLICATIO
 
 ## Reproducing a run
 
-Every run carries a tag `data.<table>` for each table it read (`data.bars_1d`, `data.universe`, and for the engine's jobs also `data.dividends` and `data.quotes`): the version it used (`docs/data-pipeline.md`, Versions and changes).
-Every job takes `--data-as-of` with one of those values (or a day), and then reads exactly that data:
+Every run carries tags saying what it read: `data.read_at` (when, UTC), `data.end` (the newest bar), and `data.<table>` for each table (`live`, or the `history/` copy it read; `docs/data-pipeline.md`, Versions and changes).
+Every job takes them back:
 
 ```bash
-python -m vol_pipeline.train --data-as-of 2026-10-12T212939Z --no-register --backtest-dir ''
+python -m vol_pipeline.train --data-as-of 2026-10-13T140211Z --data-end 2026-10-09 --no-register --backtest-dir ''
 ```
 
+That reads the tables as they were at that time (a `history/` copy if a later rewrite changed past rows, else the live table) through the same last bar.
 The image tag is the commit, and the run's `mlflow.source.git.commit` tag names it, so code and data together pin a result.
-Before the first snapshot existed (2026-09-26) reads fall back to the live table and say `live`.
 
 ## Changing things
 

@@ -95,14 +95,14 @@ class DataPipelineStack(Stack):
             block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
             encryption=s3.BucketEncryption.S3_MANAGED,
             enforce_ssl=True,
-            # an accidental overwrite stays recoverable for a year; the tables rewritten in place
-            # are also kept, version by version and indefinitely, under snapshots/ (pm_pipeline.lake)
+            # an accidental overwrite stays recoverable for 30 days; a rewrite that changes past
+            # rows also keeps the table it replaced, indefinitely, under history/ (pm_pipeline.lake)
             versioned=True,
             lifecycle_rules=[
                 s3.LifecycleRule(id="athena-results", prefix="athena-results/",
                                  expiration=Duration.days(7)),
                 s3.LifecycleRule(id="old-versions",
-                                 noncurrent_version_expiration=Duration.days(365),
+                                 noncurrent_version_expiration=Duration.days(30),
                                  abort_incomplete_multipart_upload_after=Duration.days(1)),
             ],
             removal_policy=RemovalPolicy.RETAIN,  # the data outlives the stack
@@ -365,7 +365,7 @@ class DataPipelineStack(Stack):
                 actions=["s3:ListBucket", "s3:GetBucketLocation"], resources=[bucket.bucket_arn]))
             transfer_role.add_to_policy(iam.PolicyStatement(
                 actions=["s3:GetObject"],
-                resources=[f"{bucket.bucket_arn}/{t}/*" for t in (*MIRRORED_TABLES, "snapshots")]))
+                resources=[f"{bucket.bucket_arn}/{t}/*" for t in (*MIRRORED_TABLES, "history")]))
             CfnOutput(self, "GcpTransferRoleArn", value=transfer_role.role_arn)
 
         for key, value in {

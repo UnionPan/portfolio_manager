@@ -28,7 +28,6 @@ CHAMPION = "champion"
 # docs/portfolio-engine.md: decide with data through session t, trade at the close
 # of t+1, hold H sessions. Vol targets therefore cover sessions t+2 .. t+1+H.
 HORIZONS, DEFAULT_HORIZON, LAG = conventions.HORIZONS, conventions.DEFAULT_HORIZON, conventions.LAG
-LEGACY_MODEL = "vol-har"      # before 2026-10-07: H = 3, lag 0 (sessions t+1 .. t+3)
 
 
 def model_name(horizon: int) -> str:

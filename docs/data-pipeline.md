@@ -85,28 +85,29 @@ Series are listed in `pipeline/pm_pipeline/fred.py`.
 
 ## Versions and changes
 
-`bars_1d`, `universe` and `dividends` are rewritten in place, so their history is kept separately.
-Every write that changes one of them is also saved, never overwritten, at `snapshots/<table>/version=<UTC time>/<table>.parquet`.
-A write that changes nothing (apart from `ingested_at`, `snapshot_date` and row order) keeps no new version.
+On a normal day the tables only gain rows, so a past read is the live table filtered by date: no per-day copies are kept.
+The exceptions are what this section is about.
+When a rewrite of `bars_1d`, `universe` or `dividends` changes or removes rows that were already there (a split, a corrected bar, a vanished row), the table it replaced is kept, never overwritten, at `history/<table>/replaced=<UTC time>/<table>.parquet`.
+Changes to `ingested_at`, `snapshot_date` or row order don't count.
 The append-only tables (`bars_1m`, `quotes`, `earnings`) need nothing extra: a past partition never changes.
 
-Every `bars_1d` rewrite is also compared with the one it replaces (`pm_pipeline/audit.py`), and the result goes to `audit/bars_1d/<version>.json`:
+Every `bars_1d` rewrite is also compared with the one it replaces (`pm_pipeline/audit.py`):
 
-| Kind | Meaning | Alarm |
-|---|---|---|
-| added | new rows, normally the latest session | no |
-| adjusted | a symbol's history rescaled by one factor (a split) | no |
-| revised | changes within the newest 3 sessions (late corrections) | no |
-| restated | other changes to past bars | yes |
-| removed | rows that disappeared | yes |
+| Kind | Meaning | Kept in history/ | Alarm |
+|---|---|---|---|
+| added | new rows, normally the latest session | no | no |
+| adjusted | a symbol's history rescaled by one factor (a split) | yes | no |
+| revised | changes within the newest 3 sessions (late corrections) | yes | no |
+| restated | other changes to past bars | yes | yes |
+| removed | rows that disappeared | yes | yes |
 
-On an alarm the job has still saved the new table; the previous version is in `snapshots/bars_1d/` to compare or roll back to.
-Over the 12 rewrites before this existed (2026-09-27 to 10-10), every change was a new session's 181 rows.
-The bucket keeps overwritten objects for a year as a second safety net.
-`scripts/backfill_snapshots.py` turned the versions S3 still held into snapshots (18 of them, from 2026-09-26).
+When something is kept, the comparison goes to `audit/bars_1d/<replaced>.json`.
+On an alarm the job has still saved the new table; the old one is in `history/` to compare or roll back to.
+Over the 12 rewrites from 2026-09-27 to 10-10 every change was a new session's 181 rows, so `history/` should stay nearly empty.
+The bucket also keeps overwritten objects for 30 days as a safety net.
 
-The GCP mirror copies `snapshots/`, and BigQuery reads it as `pm_lake.<table>_versions` (filter on `version`).
-`core.bq` readers take `as_of`: a day reads the newest version written by then, an exact version reads that one.
+The GCP mirror copies `history/`, and BigQuery reads it as `pm_lake.<table>_history` (filter on `replaced`).
+`core.bq` readers take `as_of` (a UTC time): they read the copy that was live then if a later rewrite changed it, else the live table.
 
 ## Costs
 

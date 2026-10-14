@@ -28,7 +28,7 @@ calibration; and how well the forecasts would size positions.
 
 Promotion: the best HAR replaces the champion's configuration only if it is
 significantly better (otherwise the champion's configuration is refit); the
-refit is registered as a new version of "vol-har" and becomes @champion only
+refit is registered as a new version of "vol-har-h<H>" and becomes @champion only
 if it beats EWMA significantly (DM p < 0.05) and passes sanity checks.
 """
 
@@ -359,7 +359,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--eval-start", default=settings.EVAL_START)
     ap.add_argument("--no-register", action="store_true")
     ap.add_argument("--data-as-of", default=None,
-                    help="read the data kept on this day, or this exact version (e.g. 2026-10-12T110512Z), to repeat a past run; see the run's data.* tags")
+                    help="read the data as it was at this UTC time (a past run's data.read_at tag)")
+    ap.add_argument("--data-end", default=None, help="the last bar date to read (a past run's data.end tag)")
     ap.add_argument("--backtest-dir", default=settings.BACKTEST_DIR,
                     help="where to publish the walk-forward predictions ('' to skip)")
     args = ap.parse_args(argv)
@@ -367,7 +368,7 @@ def main(argv: list[str] | None = None) -> None:
     tracking.setup_logging()
     tracking.load_dotenv()
     tracking.connect()
-    daily = data.daily_bars(source=args.source, as_of=args.data_as_of)
+    daily = data.daily_bars(source=args.source, as_of=args.data_as_of, end=args.data_end)
     universe = data.universe(source=args.source, as_of=args.data_as_of)
     log.info("loaded %d daily bars for %d symbols (%s)", len(daily), daily["symbol"].nunique(), args.source)
     try:

@@ -174,7 +174,8 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=settings.SCORES_URI)
     ap.add_argument("--data-as-of", default=None,
-                    help="read the data kept on this day, or this exact version (e.g. 2026-10-12T110512Z), to repeat a past run; see the run's data.* tags")
+                    help="read the data as it was at this UTC time (a past run's data.read_at tag)")
+    ap.add_argument("--data-end", default=None, help="the last bar date to read (a past run's data.end tag)")
     args = ap.parse_args(argv)
 
     tracking.setup_logging()
@@ -185,7 +186,7 @@ def main(argv: list[str] | None = None) -> None:
         log.info("no published forecasts yet")
         return
     start = pd.Timestamp(forecasts["as_of"].min()) - pd.Timedelta(days=60)   # features need a month first
-    daily = data.daily_bars(start=start.date(), source="bigquery", as_of=args.data_as_of)
+    daily = data.daily_bars(start=start.date(), source="bigquery", as_of=args.data_as_of, end=args.data_end)
     tracking.record_data(daily)
     try:
         events = data.earnings_events(source="bigquery", as_of=args.data_as_of)

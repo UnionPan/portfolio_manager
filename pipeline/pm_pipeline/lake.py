@@ -12,16 +12,17 @@ Layout (one bucket):
     universe/universe.parquet                 the collection list
     dividends/dividends.parquet               cash dividends since 2016, rewritten nightly
 
-    snapshots/<table>/version=<UTC time>/<table>.parquet
-                                              every change to a table that is rewritten in
-                                                place (bars_1d, universe, dividends), kept and
-                                                never overwritten: what was known when
-    audit/bars_1d/<version>.json              what each bars_1d rewrite changed (pm_pipeline.audit)
+    history/<table>/replaced=<UTC time>/<table>.parquet
+                                              a table rewritten in place (bars_1d, universe,
+                                                dividends) as it was just before a rewrite that
+                                                changed or removed rows it had; never overwritten
+    audit/bars_1d/<replaced>.json             what that bars_1d rewrite changed (pm_pipeline.audit)
 
 `dt` is the US/Eastern trading date (for `earnings`, the snapshot date).
 Timestamps are UTC, millisecond precision (what Athena reads natively). Writes
-of a whole partition or file overwrite it, so every job is safe to re-run; the
-snapshots are the exception, so a past job's input can always be read again.
+of a whole partition or file overwrite it, so every job is safe to re-run. Rows only
+ever get added on a normal day, so filtering by date reproduces a past read; history/
+keeps the exceptions (splits, corrections, removals), so that stays true.
 """
 
 from __future__ import annotations
@@ -44,8 +45,9 @@ UNIVERSE = "universe"
 DIVIDENDS = "dividends"
 DIVIDENDS_FILE = "dividends/dividends.parquet"
 QUOTES_DAILY_FILE = "quotes.parquet"
-SNAPSHOTS = "snapshots"
-SNAPSHOT_TABLES = (DAILY, UNIVERSE, DIVIDENDS)   # rewritten in place; the partitioned tables never change
+HISTORY = "history"
+# tables rewritten in place, and the columns that identify a row (the partitioned tables never change)
+HISTORY_TABLES = {DAILY: ("symbol", "date"), UNIVERSE: ("symbol",), DIVIDENDS: ("symbol", "ex_date")}
 AUDIT = "audit"
 # columns that change on every write without the data changing
 VOLATILE_COLUMNS = ("ingested_at", "snapshot_date")
@@ -141,13 +143,20 @@ SCHEMAS = {BARS: BARS_SCHEMA, QUOTES: QUOTES_SCHEMA, DAILY: DAILY_SCHEMA,
            DIVIDENDS: DIVIDENDS_SCHEMA}
 
 
-def snapshot_version(written_at: datetime) -> str:
-    """A snapshot's name: the UTC time it was written, e.g. 2026-10-12T110512Z (sorts in time order)."""
-    return written_at.astimezone(UTC).strftime("%Y-%m-%dT%H%M%SZ")
+def utc_stamp(at: datetime) -> str:
+    """A UTC time as a sortable name, e.g. 2026-10-12T110512Z."""
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H%M%SZ")
 
 
-def snapshot_key(table: str, version: str) -> str:
-    return f"{SNAPSHOTS}/{table}/version={version}/{table}.parquet"
+def history_key(table: str, replaced: str) -> str:
+    return f"{HISTORY}/{table}/replaced={replaced}/{table}.parquet"
+
+
+def existing_rows_changed(prev: pa.Table, new: pa.Table, key: tuple[str, ...]) -> bool:
+    """True when `new` changed or removed rows `prev` had; rows only added don't count."""
+    old = stable(prev)
+    same_keys = new.join(old.select(list(key)), keys=list(key), join_type="inner")
+    return same_keys.num_rows != old.num_rows or not stable(same_keys.select(prev.column_names)).equals(old)
 
 
 def stable(table: pa.Table) -> pa.Table:
@@ -215,24 +224,23 @@ class Lake:
         self.s3.put_object(Bucket=self.bucket, Key=key, Body=json.dumps(obj, indent=1, default=str).encode(),
                            ContentType="application/json")
 
-    def snapshot_versions(self, table: str) -> list[str]:
-        """Every kept version of `table`, oldest first."""
+    def history_versions(self, table: str) -> list[str]:
+        """When each kept copy of `table` was replaced, oldest first."""
         out: list[str] = []
         for page in self.s3.get_paginator("list_objects_v2").paginate(
-            Bucket=self.bucket, Prefix=f"{SNAPSHOTS}/{table}/version=", Delimiter="/"
+            Bucket=self.bucket, Prefix=f"{HISTORY}/{table}/replaced=", Delimiter="/"
         ):
-            out.extend(p["Prefix"].rstrip("/").split("version=")[1] for p in page.get("CommonPrefixes", []))
+            out.extend(p["Prefix"].rstrip("/").split("replaced=")[1] for p in page.get("CommonPrefixes", []))
         return sorted(out)
 
-    def put_snapshot(self, table: str, data: pa.Table, written_at: datetime) -> str | None:
-        """Keep `data` as a new version of `table`, unless it equals the newest one apart from
-        VOLATILE_COLUMNS. Returns the new version, or None when nothing changed."""
-        versions = self.snapshot_versions(table)
-        if versions and stable(self.get(snapshot_key(table, versions[-1]))).equals(stable(data)):
+    def keep_if_changed(self, table: str, prev: pa.Table | None, new: pa.Table, now: datetime) -> str | None:
+        """Before `new` replaces `prev`: keep `prev` under history/ if `new` changed or removed rows
+        it had. Returns the copy's name (the replacement time), or None when only rows were added."""
+        if prev is None or not existing_rows_changed(prev, new, HISTORY_TABLES[table]):
             return None
-        version = snapshot_version(written_at)
-        self.put(snapshot_key(table, version), data)
-        return version
+        replaced = utc_stamp(now)
+        self.put(history_key(table, replaced), prev)
+        return replaced
 
     def partitions(self, table: str) -> list[date]:
         """Dates with at least one object under `table/dt=...`."""

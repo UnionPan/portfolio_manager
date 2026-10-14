@@ -150,7 +150,7 @@ def test_gcp_mirror_role_is_read_only_and_trusts_one_google_identity(template: T
     # it can read everything the mirror copies (pipeline/gcp/main.tf: the tables and snapshots/)
     readable = json.dumps([p["Properties"]["PolicyDocument"] for p in template.find_resources("AWS::IAM::Policy").values()
                            if any(r.get("Ref") == role_id for r in p["Properties"]["Roles"])])
-    for prefix in ("bars_1d", "universe", "dividends", "snapshots"):
+    for prefix in ("bars_1d", "universe", "dividends", "history"):
         assert f"/{prefix}/*" in readable
 
 
