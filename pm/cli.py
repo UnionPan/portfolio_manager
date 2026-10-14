@@ -19,7 +19,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from pm import __version__
+from pm import __version__, procs
 from pm.config import (
     PROJECT_ROOT,
     Settings,
@@ -42,6 +42,10 @@ _DATA_DIRS = (
 )
 # Process names in the Procfile, for `start --only`.
 _PROCESSES = ("api", "jupyter", "lab", "web")
+WEB_PORT = 5173  # app/frontend/vite.config.ts
+# What our servers' command lines contain (the Procfile's commands and what they launch).
+_OUR_SERVERS = ("scripts/run_api.py", "scripts/run_jupyter_server.py", "scripts/run_lab.py", "app/frontend")
+PortCheck = Callable[[dict[str, int], Path, Printer], bool]
 
 
 def _default_runner(cmd: list[str]) -> int:
@@ -114,12 +118,51 @@ def _build_start_command(only: Sequence[str] | None) -> list[str]:
     return cmd
 
 
+def _is_ours(p: procs.Process, project_root: Path) -> bool:
+    return str(project_root) in p.command or any(s in p.command for s in _OUR_SERVERS)
+
+
+def clear_ports(
+    ports: dict[str, int],
+    project_root: Path,
+    out: Printer,
+    *,
+    holder_of: Callable[[int], procs.Process | None] = procs.port_holder,
+    lineage_of: Callable[[int], list[procs.Process]] = procs.lineage,
+    stop: Callable[[list[int]], bool] = procs.stop,
+) -> bool:
+    """Make sure each server's port is free. A server an earlier session left behind (it and
+    every parent up to launchd are ours, with no honcho among them) is stopped; a port held by
+    a running `start` or by another program is reported instead. True when all are free."""
+    for name, port in ports.items():
+        holder = holder_of(port)
+        if holder is None:
+            continue
+        chain = lineage_of(holder.pid)
+        if any("honcho" in p.command for p in chain):
+            out(f"The {name} port {port} belongs to a `portfolio-manager start` that is still running "
+                f"(pid {chain[-1].pid}). Stop it first (Ctrl-C in its terminal).\n")
+            return False
+        if chain and all(_is_ours(p, project_root) for p in chain):
+            if not stop([p.pid for p in chain]):
+                out(f"Could not stop the leftover {name} server (pid {holder.pid}); stop it by hand.\n")
+                return False
+            out(f"Stopped a leftover {name} server from an earlier session (pid {holder.pid}).\n")
+            continue
+        hint = f" or set {name.upper()}_PORT in .env" if name != "web" else ""
+        out(f"The {name} port {port} is in use by pid {holder.pid} ({holder.command[:100]}). "
+            f"Stop that program{hint}.\n")
+        return False
+    return True
+
+
 def cmd_start(
     project_root: Path = PROJECT_ROOT,
     *,
     only: Sequence[str] | None = None,
     runner: Runner = _default_runner,
     out: Printer = print,
+    check_ports: PortCheck = clear_ports,
 ) -> int:
     """Launch the dashboard processes (blocks until Ctrl-C)."""
     load_env(project_root)
@@ -129,6 +172,9 @@ def cmd_start(
             "Warning: no model API key set - agent tabs will return 503. "
             "Run `portfolio-manager doctor` for details.\n"
         )
+    ports = {"api": settings.api_port, "jupyter": settings.jupyter_port, "lab": settings.lab_port, "web": WEB_PORT}
+    if not check_ports({k: v for k, v in ports.items() if not only or k in only}, project_root, out):
+        return 1
     return runner(_build_start_command(only))
 
 

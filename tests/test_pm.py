@@ -7,11 +7,12 @@ so they run fully offline — no servers launched, no real project files touched
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
-from pm import __version__, cli, config
+from pm import __version__, cli, config, procs
 
 _MODEL_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY")
 
@@ -139,9 +140,70 @@ def test_cmd_start_invokes_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         seen["cmd"] = cmd
         return 0
 
-    code = cli.cmd_start(tmp_path, runner=fake_runner, out=lambda *_: None)
+    code = cli.cmd_start(tmp_path, runner=fake_runner, out=lambda *_: None, check_ports=lambda *a: True)
     assert code == 0
     assert "honcho" in seen["cmd"]
+
+
+def test_cmd_start_checks_only_the_selected_servers_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setenv("API_PORT", "9000")
+    checked: list[dict[str, int]] = []
+
+    def busy(ports: dict[str, int], root: Path, out) -> bool:
+        checked.append(ports)
+        return False
+
+    ran: list[list[str]] = []
+    code = cli.cmd_start(tmp_path, only=("api", "web"), runner=ran.append, out=lambda *_: None, check_ports=busy)
+    assert code == 1 and not ran                       # a busy port: nothing is launched
+    assert checked == [{"api": 9000, "web": 5173}]
+
+
+ROOT = Path("/work/portfolio_manager")
+
+
+def _ports_world(*chain: procs.Process):
+    """Fakes for clear_ports: `chain` holds the api port (holder first, then its parents)."""
+    stopped: list[list[int]] = []
+    return dict(holder_of=lambda port: chain[0] if port == 8000 and chain else None,
+                lineage_of=lambda pid: list(chain),
+                stop=lambda pids: stopped.append(pids) or True), stopped
+
+
+def test_clear_ports_stops_what_an_earlier_session_left_behind() -> None:
+    fakes, stopped = _ports_world(procs.Process(10, 9, f"{ROOT}/.venv/bin/python -m uvicorn"),
+                                  procs.Process(9, 1, "python scripts/run_api.py"))
+    lines: list[str] = []
+    assert cli.clear_ports({"api": 8000, "web": 5173}, ROOT, lines.append, **fakes)
+    assert stopped == [[10, 9]] and "leftover api server" in lines[0]
+
+
+def test_clear_ports_leaves_a_running_session_alone() -> None:
+    fakes, stopped = _ports_world(procs.Process(10, 8, "python scripts/run_api.py"),
+                                  procs.Process(8, 7, f"{ROOT}/.venv/bin/python -m honcho -f Procfile start"),
+                                  procs.Process(7, 1, "-zsh"))
+    lines: list[str] = []
+    assert not cli.clear_ports({"api": 8000}, ROOT, lines.append, **fakes)
+    assert not stopped and "still running (pid 7)" in lines[0]
+
+
+def test_clear_ports_never_stops_another_program() -> None:
+    fakes, stopped = _ports_world(procs.Process(10, 1, "/usr/bin/python3 -m http.server 8000"))
+    lines: list[str] = []
+    assert not cli.clear_ports({"api": 8000}, ROOT, lines.append, **fakes)
+    assert not stopped and "set API_PORT in .env" in lines[0]
+
+
+def test_port_holder_and_lineage_read_this_machine() -> None:
+    import socket
+
+    with socket.socket() as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen()
+        holder = procs.port_holder(srv.getsockname()[1])
+    assert holder is not None and holder.pid == os.getpid()
+    assert procs.lineage(os.getpid())[0].pid == os.getpid()
 
 
 # ---- cli wiring ----------------------------------------------------- #
