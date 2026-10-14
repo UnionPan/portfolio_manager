@@ -38,15 +38,15 @@ STEPS = ("gcs", "mlflow", "snapshots")
 def gcs(apply: bool) -> None:
     from google.cloud import storage
 
-    bucket = storage.Client(project=PROJECT).bucket(f"{PROJECT}-ml")
+    client = storage.Client(project=PROJECT)
+    bucket = client.bucket(f"{PROJECT}-ml")
     blobs = list(bucket.list_blobs())
     tops: dict[str, int] = {}
     for b in blobs:
         tops[b.name.split("/")[0]] = tops.get(b.name.split("/")[0], 0) + 1
     print(f"gcs: {'deleting' if apply else 'would delete'} {len(blobs)} files in gs://{bucket.name} "
           f"({', '.join(f'{k}/ {n}' for k, n in sorted(tops.items()))})")
-    if apply:
-        client = storage.Client(project=PROJECT)
+    if apply:  # the blobs belong to this client, so their deletes join its batch
         for i in range(0, len(blobs), 100):
             with client.batch():
                 for b in blobs[i:i + 100]:
