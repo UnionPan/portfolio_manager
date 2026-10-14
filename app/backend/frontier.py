@@ -33,7 +33,7 @@ from core.optimizer import Constraints, PortfolioOptimizer
 HORIZON = 21
 ANNUAL = cv.TRADING_DAYS / HORIZON
 RETURN_MODELS = {"momentum": "momentum", "implied": "implied_book", "historical": "zero", "zero": "zero"}
-RISK_MODELS = {"forecast": ("har_shrunk", "qis"), "historical": ("trailing", "ledoit_wolf")}
+RISK_MODELS = {"forecast": ("champion", "qis"), "historical": ("trailing", "ledoit_wolf")}
 Returns = Literal["momentum", "implied", "historical", "zero"]
 Risk = Literal["forecast", "historical"]
 

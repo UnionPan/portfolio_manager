@@ -29,6 +29,7 @@ from agents.tools.portfolio_tools import _make_tools
 from app.backend import engine as engine_tab
 from app.backend import vol
 from app.backend.positions_sync import PositionsSync
+from app.backend.serving import ModelServer
 
 _PROJECT_ROOT = Path(__file__).parent.parent.parent
 _DEFAULT_POSITIONS = _PROJECT_ROOT / "data" / "positions" / "positions.csv"
@@ -124,11 +125,15 @@ def create_app(
 
     # ---- Volatility (forecast vs realized, from BigQuery) ----------- #
 
-    vol.register(app, vol_data or vol.VolData(), lambda: tools["load_portfolio"]()["weights"])
+    # one model server for every tab: each @champion is loaded once (app/backend/serving.py)
+    server = ModelServer() if vol_data is None or engine_data is None else None
+    vol.register(app, vol_data or vol.VolData(vol.ServedSource(server)), lambda: tools["load_portfolio"]()["weights"])
 
     # ---- Optimizer (the portfolio engine on the current book) ------- #
 
-    engine_tab.register(app, engine_data or engine_tab.EngineData(), lambda: tools["load_portfolio"]()["weights"])
+    champions = vol.ServedSource(server).forecasts if server is not None else None
+    engine_tab.register(app, engine_data or engine_tab.EngineData(champions=lambda m: champions(m.bars)),
+                        lambda: tools["load_portfolio"]()["weights"])
 
     # ---- Memos / proposals ------------------------------------------ #
 

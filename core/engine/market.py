@@ -54,6 +54,7 @@ class MarketData:
     costs: CostModel | None = None
     source: str = "memory"
     data_versions: dict[str, Any] = field(default_factory=dict)   # table -> core.bq.DataVersion read
+    forecasts: pd.DataFrame | None = None   # the served champions' forecasts (models.ChampionVol), if attached
     _cache: dict[str, Any] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:

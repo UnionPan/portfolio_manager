@@ -114,20 +114,11 @@ export interface AgentResult {
 // Every vol is annualized, in percent. A forecast made at session t covers
 // sessions t+1 .. t+horizon.
 
-export interface VolLiveScore {
-  qlike: number;              // all scored sessions
-  n: number;                  // forecasts whose horizon has passed
-  sessions: number;
-  qlike_window: number | null; // the last `live_window` sessions
-  sessions_window: number;
-}
-
 export interface VolModel {
   name: string;       // ewma, har_stock, har_shrunk, har_sector
   is_champion: boolean;
   is_baseline: boolean;
   qlike_backtest: number;
-  live: VolLiveScore | null;
 }
 
 export interface VolRow {
@@ -150,7 +141,7 @@ export interface VolRow {
 export interface VolOverview {
   horizon: number;           // H: the forecast covers sessions t+1+lag .. t+lag+H
   lag: number;               // 1: trade at the next session's close (docs/portfolio-engine.md)
-  horizons: number[];        // horizons with published forecasts or a backtest
+  horizons: number[];        // horizons with a served champion or a backtest
   data_date: string | null;
   forecast_date: string | null;
   loaded_at: string;
@@ -159,8 +150,7 @@ export interface VolOverview {
   backtest: { run_id: string | null; start: string | null; end: string | null };
   rows: VolRow[];
   held_outside_universe: string[];
-  live_daily: { as_of: string; [variant: string]: string | number | null }[];  // mean QLIKE per session
-  live_window: number;
+  serving: { version: string; source: string; error: string | null } | null;   // the champion served for this horizon
 }
 
 /** One session: realized vol plus "backtest:<model>" and "published:<variant>" forecasts. */

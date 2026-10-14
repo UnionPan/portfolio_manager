@@ -40,7 +40,7 @@ function monthTicks(points: VolPoint[]): string[] {
   return ticks;
 }
 
-/** The forecast the pipeline made for a session: published if it exists, else the backtest's. */
+/** The forecast for a session: today's, served by the champion, if it exists, else the backtest's. */
 function forecastAt(p: VolPoint, model: string): { value: number | null; published: boolean } {
   const pub = num(p[`published:${model}`]);
   return pub != null ? { value: pub, published: true } : { value: num(p[`backtest:${model}`]), published: false };
@@ -73,7 +73,7 @@ function RecentTable({ points, champion, horizon }: { points: VolPoint[]; champi
               <td>{p.date}</td>
               <td>
                 {fmtVol(f.value)}
-                {f.value != null && <span className={`vol-tag ${f.published ? "live" : ""}`}>{f.published ? "live" : "bt"}</span>}
+                {f.value != null && <span className={`vol-tag ${f.published ? "live" : ""}`}>{f.published ? "today" : "bt"}</span>}
               </td>
               <td className="muted">{fmtVol(e.value)}</td>
               <td>{real == null ? <span className="muted">pending</span> : fmtVol(real)}</td>
@@ -179,7 +179,7 @@ export default function VolDetail({ symbol, overview, row }: {
                 />
                 {firstLive && (
                   <ReferenceLine x={firstLive} stroke="#6d8f5e" strokeDasharray="3 3"
-                                 label={{ value: "← backtest · live →", position: "insideTopRight", fill: "#74b35a", fontSize: 10 }} />
+                                 label={{ value: "backtest · today →", position: "insideTopRight", fill: "#74b35a", fontSize: 10 }} />
                 )}
                 {daily && (
                   <Line dataKey="realized_1d" name="Realized, that day" stroke={COL_DAILY} strokeWidth={0.8}
@@ -193,7 +193,7 @@ export default function VolDetail({ symbol, overview, row }: {
                         isAnimationActive={false} />
                 ))}
                 {models.filter((m) => shown.has(m)).map((m) => (
-                  <Line key={`pub-${m}`} dataKey={`published:${m}`} name={`${MODEL_LABEL(m)} (live)`}
+                  <Line key={`pub-${m}`} dataKey={`published:${m}`} name={`${MODEL_LABEL(m)} (today)`}
                         stroke={colorOf(m)} strokeWidth={1.7} isAnimationActive={false}
                         dot={{ r: 3, fill: colorOf(m), stroke: "#16120c", strokeWidth: 1 }} />
                 ))}
@@ -204,7 +204,7 @@ export default function VolDetail({ symbol, overview, row }: {
             {`Each forecast is plotted at the session it was made and covers the ${overview.horizon} ` +
               `session${overview.horizon === 1 ? "" : "s"} after the next close (when you would trade); `}
             the parchment line is what those sessions turned out to be. Lines are the walk-forward backtest
-            (each point from a model fit only on earlier data); dots are forecasts the pipeline published live.
+            (each point from a model fit only on earlier data); the dot is today's forecast, served by the champion.
           </p>
           <RecentTable points={data.points} champion={champion} horizon={overview.horizon} />
         </>

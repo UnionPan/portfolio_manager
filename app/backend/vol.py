@@ -4,9 +4,11 @@
     GET  /api/vol/ticker/{symbol}   per-session series for one symbol
     POST /api/vol/refresh           drop the cache; the next call reloads
 
-Data comes from BigQuery (core.bq): the vol pipeline's published forecasts and
-backtest, the daily bars and the universe catalog. Loading takes a few
-seconds, so it is cached for CACHE_SECONDS. Everything here is read-only.
+Daily bars and the universe catalog come from BigQuery (core.bq). Each horizon's
+forecast comes from its registered @champion, served in this process
+(app/backend/serving.py), next to the EWMA baseline; its history is the champion's
+training-run backtest (walk-forward forecasts, every candidate model). Loading takes
+a few seconds, so it is cached for CACHE_SECONDS. Everything here is read-only.
 """
 
 from __future__ import annotations
@@ -22,10 +24,76 @@ from typing import Any
 import pandas as pd
 from fastapi import FastAPI, HTTPException
 
+from app.backend.serving import ModelServer, ServingError
 from core import conventions as cv
+from core import volmodels as vm
 from core import volmonitor as mon
 
 CACHE_SECONDS = 30 * 60  # bars and forecasts change once a day; Refresh reloads on demand
+MODEL_NAME = "vol-har-h{horizon}"   # the registered model per horizon (vol_pipeline.settings.model_name)
+BACKTEST_ARTIFACT = "backtest/predictions.parquet"
+
+
+def ewma_forecasts(daily: pd.DataFrame, session: pd.Timestamp, horizon: int) -> pd.DataFrame:
+    """The RiskMetrics EWMA baseline's forecasts made at `session`'s close."""
+    ds = vm.har_features(vm.daily_variance(daily), horizon)
+    ds["forecast_var"] = vm.ewma_forecast(ds)
+    last = ds[ds["date"] == session].dropna(subset=[*vm.FEATURES, "forecast_var"])
+    out = last[["symbol", "date", *vm.FEATURES, "forecast_var"]].reset_index(drop=True)
+    out["forecast_vol"] = vm.annualized_vol(out["forecast_var"], horizon)
+    return out.assign(model_name="ewma", model_version="", variant="ewma")
+
+
+class ServedSource:
+    """What the tab reads: bars and the universe from BigQuery, forecasts and backtests from the
+    served champions. Horizons whose model can't be served are left out (status() says why)."""
+
+    def __init__(self, server: ModelServer | None = None, horizons: tuple[int, ...] = cv.HORIZONS) -> None:
+        self.server = server or ModelServer()
+        self.horizons = horizons
+
+    def daily_bars(self) -> pd.DataFrame:
+        from core import bq
+        return bq.daily_bars()
+
+    def universe(self) -> pd.DataFrame:
+        from core import bq
+        return bq.universe()
+
+    def forecasts(self, daily: pd.DataFrame) -> pd.DataFrame:
+        """Each horizon's champion forecast at the latest session, next to EWMA's."""
+        session = daily["date"].max()
+        parts = []
+        for h in self.horizons:
+            try:
+                served = self.server.champion(MODEL_NAME.format(horizon=h))
+            except ServingError:
+                continue
+            preds = served.model.predict(daily)
+            champ = preds[(preds["date"] == session) & preds["forecast_var"].notna()]
+            variant = f"har_{served.tags['pooling']}" if "pooling" in served.tags else served.name
+            parts += [champ.assign(model_name=served.name, model_version=served.version, variant=variant, horizon=h),
+                      ewma_forecasts(daily, session, h).assign(horizon=h)]
+        if not parts:
+            return pd.DataFrame(columns=["symbol", "as_of", "variant", "forecast_var", "horizon", "lag"])
+        out = pd.concat(parts, ignore_index=True).rename(columns={"date": "as_of"})
+        return out.assign(as_of=pd.to_datetime(out["as_of"]), lag=cv.LAG, created_at=pd.Timestamp.now(tz="UTC"))
+
+    def backtest(self) -> pd.DataFrame:
+        """Each served champion's training-run backtest (cached with the model version)."""
+        parts = []
+        for h in self.horizons:
+            try:
+                parts.append(pd.read_parquet(self.server.run_artifact(MODEL_NAME.format(horizon=h), BACKTEST_ARTIFACT)))
+            except ServingError:
+                continue
+        if not parts:
+            return pd.DataFrame(columns=["symbol", "date", "model", "forecast_var", "target_var", "horizon", "lag"])
+        bt = pd.concat(parts, ignore_index=True)
+        return bt.assign(date=pd.to_datetime(bt["date"]).astype("datetime64[ns]"))
+
+    def status(self) -> dict[str, Any]:
+        return self.server.status()
 
 
 @dataclass
@@ -36,7 +104,7 @@ class Frames:
     daily: pd.DataFrame
     forecasts: pd.DataFrame
     backtest: pd.DataFrame
-    live: pd.DataFrame          # pm_ml.forecast_scores
+    serving: dict[str, Any]     # per model: version served, from mlflow or the local cache, last error
     loaded_at: dt.datetime
     monotonic: float
     views: dict[int, View] = field(default_factory=dict)
@@ -55,8 +123,7 @@ class Frames:
                 self.views[horizon] = View(
                     horizon=horizon, real=mon.realized(self.daily, horizon, cv.LAG),
                     forecasts=mon.select(self.forecasts, horizon, cv.LAG), backtest=bt,
-                    scores=mon.model_scores(bt) if len(bt) else pd.DataFrame(),
-                    live=mon.select(self.live, horizon, cv.LAG))
+                    scores=mon.model_scores(bt) if len(bt) else pd.DataFrame())
             return self.views[horizon]
 
 
@@ -67,12 +134,11 @@ class View:
     forecasts: pd.DataFrame
     backtest: pd.DataFrame
     scores: pd.DataFrame        # core.volmonitor.model_scores (backtest QLIKE)
-    live: pd.DataFrame
 
 
 class VolData:
-    """Loads and caches what the Volatility tab shows. `loader` is anything with
-    daily_bars(), universe(), forecasts(), backtest() and forecast_scores() (core.bq by default)."""
+    """Loads and caches what the Volatility tab shows. `loader` is anything with daily_bars(),
+    universe(), forecasts(daily), backtest() and optionally status() (ServedSource by default)."""
 
     def __init__(self, loader: Any = None, ttl: float = CACHE_SECONDS,
                  clock: Callable[[], float] = time.monotonic) -> None:
@@ -93,16 +159,16 @@ class VolData:
             self._frames = None
 
     def _load(self) -> Frames:
+        if self._loader is None:
+            self._loader = ServedSource()
         loader = self._loader
-        if loader is None:
-            from core import bq as loader
-        with ThreadPoolExecutor(max_workers=5) as pool:
-            jobs = {name: pool.submit(getattr(loader, name))
-                    for name in ("daily_bars", "universe", "forecasts", "backtest", "forecast_scores")}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            jobs = {name: pool.submit(getattr(loader, name)) for name in ("daily_bars", "universe", "backtest")}
             got = {name: job.result() for name, job in jobs.items()}
-        return Frames(universe=got["universe"], daily=got["daily_bars"], forecasts=got["forecasts"],
-                      backtest=got["backtest"], live=got["forecast_scores"],
-                      loaded_at=dt.datetime.now(dt.UTC), monotonic=self._clock())
+        status = getattr(loader, "status", dict)
+        return Frames(universe=got["universe"], daily=got["daily_bars"], forecasts=loader.forecasts(got["daily_bars"]),
+                      backtest=got["backtest"], serving=status(), loaded_at=dt.datetime.now(dt.UTC),
+                      monotonic=self._clock())
 
 
 def _frames_or_503(data: VolData) -> Frames:
@@ -127,12 +193,10 @@ def overview(f: Frames, weights: dict[str, float], horizon: int = cv.DEFAULT_HOR
     champ = mon.champion_variant(v.forecasts)
     champ_rows = v.forecasts[v.forecasts["variant"] == champ]
     latest = champ_rows[champ_rows["as_of"] == champ_rows["as_of"].max()]
-    live = mon.live_summary(v.live)
     models = []
     for name in sorted(v.backtest["model"].unique()) if len(v.backtest) else []:
         models.append({"name": name, "is_champion": name == champ, "is_baseline": name == mon.BASELINE,
-                       "qlike_backtest": round(float(v.scores.loc["", name]), 4),
-                       "live": live["by_variant"].get(name)})
+                       "qlike_backtest": round(float(v.scores.loc["", name]), 4)})
     table = mon.universe_table(f.universe, v.real, v.forecasts, v.scores, weights, horizon=horizon)
     held = {s for s, w in weights.items() if s != "CASH" and w}
     return {
@@ -149,8 +213,7 @@ def overview(f: Frames, weights: dict[str, float], horizon: int = cv.DEFAULT_HOR
                      "end": _day(v.backtest["date"].max()) if len(v.backtest) else None},
         "rows": mon.records(table),
         "held_outside_universe": sorted(held - set(f.universe["symbol"])),
-        "live_daily": live["daily"],
-        "live_window": live["window"],
+        "serving": f.serving.get(MODEL_NAME.format(horizon=horizon)),
     }
 
 

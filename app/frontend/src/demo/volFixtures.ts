@@ -107,21 +107,14 @@ export function demoVolOverview(horizon = 3): VolOverview {
     loaded_at: "2026-10-03T13:05:00+00:00",
     champion: { variant: "har_shrunk", model_name: "vol-har", model_version: "3" },
     models: [
-      { name: "ewma", is_champion: false, is_baseline: true, qlike_backtest: 0.399,
-        live: { qlike: 0.42, n: 30, sessions: 3, qlike_window: 0.42, sessions_window: 3 } },
-      { name: "har_sector", is_champion: false, is_baseline: false, qlike_backtest: 0.3512, live: null },
-      { name: "har_shrunk", is_champion: true, is_baseline: false, qlike_backtest: 0.3512,
-        live: { qlike: 0.37, n: 30, sessions: 3, qlike_window: 0.37, sessions_window: 3 } },
-      { name: "har_stock", is_champion: false, is_baseline: false, qlike_backtest: 0.3562, live: null },
+      { name: "ewma", is_champion: false, is_baseline: true, qlike_backtest: 0.399 },
+      { name: "har_sector", is_champion: false, is_baseline: false, qlike_backtest: 0.3512 },
+      { name: "har_shrunk", is_champion: true, is_baseline: false, qlike_backtest: 0.3512 },
+      { name: "har_stock", is_champion: false, is_baseline: false, qlike_backtest: 0.3562 },
     ],
     backtest: { run_id: "demo", start: "2020-01-02", end: "2026-09-28" },
     rows,
     held_outside_universe: [],
-    live_daily: [
-      { as_of: "2026-09-25", har_shrunk: 0.33, ewma: 0.39 },
-      { as_of: "2026-09-28", har_shrunk: 0.41, ewma: 0.47 },
-      { as_of: "2026-09-29", har_shrunk: 0.37, ewma: 0.40 },
-    ],
-    live_window: 20,
+    serving: { version: "3", source: "mlflow", error: null },
   };
 }

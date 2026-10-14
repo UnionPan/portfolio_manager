@@ -24,6 +24,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
+from loguru import logger
 from pydantic import BaseModel, Field
 
 from app.backend import frontier as fr
@@ -54,7 +55,7 @@ class ConstraintsIn(BaseModel):
 class SpecIn(BaseModel):
     universe: UniverseIn = Field(default_factory=UniverseIn)
     horizon: int = cv.DEFAULT_HORIZON
-    vol_model: str = "har_shrunk"
+    vol_model: str = "champion"     # the served @champion (models.ChampionVol)
     corr_model: str = "qis"
     return_model: str = "implied_book"
     gamma: float = Field(default=5.0, gt=0, le=100)
@@ -112,12 +113,15 @@ class EngineData:
                  scores: Callable[[], pd.DataFrame] | None = None, ttl: float = CACHE_SECONDS,
                  clock: Callable[[], float] = time.monotonic,
                  risk_free: Callable[[], tuple[float, dt.date] | None] | None = None,
-                 earnings: Callable[[], pd.DataFrame] | None = None) -> None:
+                 earnings: Callable[[], pd.DataFrame] | None = None,
+                 champions: Callable[[MarketData], pd.DataFrame] | None = None) -> None:
         self._market = market or MarketData.from_bigquery
         self._scores = scores or _scores_from_bq
         # the lake's T-bill yield with the real data; none with injected (test) data unless given
         self._risk_free = risk_free or (_risk_free_from_bq if market is None else (lambda: None))
         self._earnings = earnings or (_earnings_from_bq if market is None else pd.DataFrame)
+        # the served champions' forecasts for the latest session (vol model "champion"); none in tests
+        self._champions = champions
         self._ttl = ttl
         self._clock = clock
         self._lock = threading.Lock()
@@ -128,6 +132,11 @@ class EngineData:
         with self._lock:
             if self._loaded is None or self._clock() - self._loaded.monotonic > self._ttl:
                 market = self._market()
+                if self._champions is not None:
+                    try:
+                        market.forecasts = self._champions(market)
+                    except Exception as exc:   # serving down: "champion" fits HAR here and says so
+                        logger.warning(f"no served champion forecasts: {exc}")
                 try:
                     scores = self._scores()
                 except Exception:      # no live scores yet: proposals still work
@@ -288,7 +297,7 @@ def book_risk(loaded: _Loaded, weights: dict[str, float], horizon: int) -> dict[
     engine = loaded.engine
     w = pd.Series({k: v for k, v in weights.items() if k != "CASH" and abs(v) > 1e-9}, dtype=float)
     sectors = engine.market.universe.set_index("symbol")["sector"]
-    spec = PortfolioSpec(universe=Universe(held_only=True), horizon=horizon, return_model="zero")
+    spec = PortfolioSpec(universe=Universe(held_only=True), horizon=horizon, vol_model="champion", return_model="zero")
     inputs = engine.inputs(spec, held=set(w.index), book=w)
     modeled = w.reindex(inputs.symbols).fillna(0.0)
     x, cov = modeled.to_numpy(), inputs.cov

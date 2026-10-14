@@ -1,11 +1,10 @@
 import { useMemo, useState } from "react";
-import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { api } from "../api";
 import type { VolOverview, VolRow } from "../types";
 import { useAsync } from "../useAsync";
 import VolDetail from "./VolDetail";
-import { COL_AXIS, COL_GRID, MODEL_LABEL, colorOf, fmtVol } from "./volFormat";
+import { MODEL_LABEL, fmtVol } from "./volFormat";
 
 type SortKey = "symbol" | "weight" | "forecast" | "ewma" | "realized_1d" | "realized_1m" | "vs_1m";
 
@@ -87,7 +86,12 @@ function Summary({ data, onRefresh, refreshing }: { data: VolOverview; onRefresh
         <div className="value">
           {data.champion ? `${data.champion.model_name} v${data.champion.model_version}` : "-"}
         </div>
-        <div className="sub">{champ ? MODEL_LABEL(champ.name) : "no published forecast"}</div>
+        <div className="sub">
+          {champ ? MODEL_LABEL(champ.name) : "no champion served"}
+          {data.serving?.source === "cache" && (
+            <span className="neg" title={data.serving.error ?? undefined}> · from the local cache: MLflow unreachable</span>
+          )}
+        </div>
       </div>
       <div className="metric">
         <div className="label">Backtest QLIKE</div>
@@ -95,15 +99,6 @@ function Summary({ data, onRefresh, refreshing }: { data: VolOverview; onRefresh
         <div className="sub">
           {base && `EWMA ${base.qlike_backtest.toFixed(3)}`}
           {edge != null && <span className={edge < 0 ? "pos" : "neg"}> · {pctSigned(edge, 0)}</span>}
-        </div>
-      </div>
-      <div className="metric">
-        <div className="label">Live QLIKE · last {data.live_window}</div>
-        <div className="value">{champ?.live?.qlike_window != null ? champ.live.qlike_window.toFixed(3) : "pending"}</div>
-        <div className="sub">
-          {champ?.live
-            ? `${champ.live.sessions_window} sessions · EWMA ${base?.live?.qlike_window != null ? base.live.qlike_window.toFixed(3) : "-"}`
-            : `first score ${data.horizon} sessions after a forecast`}
         </div>
       </div>
       <div className="metric vol-refresh">
@@ -192,54 +187,6 @@ function UniverseTable({ rows, selected, onSelect }: {
   );
 }
 
-/** Published forecasts graded once their sessions passed (pm_ml.forecast_scores). */
-function LivePanel({ data }: { data: VolOverview }) {
-  const champ = data.champion?.variant ?? null;
-  const variants = [champ, "ewma"].filter((v): v is string => v != null);
-  return (
-    <div className="panel vol-live">
-      <h2>Live scoring · published forecasts vs what happened</h2>
-      {data.live_daily.length === 0 ? (
-        <p className="chart-note">
-          No published forecast has completed its {data.horizon} sessions yet. Each morning the
-          vol-evaluate job grades the forecasts whose window has closed; the first points appear here
-          then, champion against the EWMA baseline. An email goes out if the champion falls
-          significantly behind over the last {data.live_window} sessions.
-        </p>
-      ) : (
-        <>
-          <div className="chart-terminal">
-            <div className="term-head">
-              <span>QLIKE PER SESSION · LOWER IS BETTER</span>
-              <span>{data.live_daily.length} SESSIONS</span>
-            </div>
-            <ResponsiveContainer width="100%" height={170}>
-              <LineChart data={data.live_daily} margin={{ top: 6, right: 18, bottom: 0, left: 0 }}>
-                <CartesianGrid stroke={COL_GRID} strokeDasharray="2 4" />
-                <XAxis dataKey="as_of" stroke={COL_AXIS} tick={{ fill: COL_AXIS, fontSize: 10 }} minTickGap={40} />
-                <YAxis width={40} stroke={COL_AXIS} tick={{ fill: COL_AXIS, fontSize: 10 }} />
-                <Tooltip
-                  contentStyle={{ background: "#0c0a06", border: `1px solid ${COL_GRID}`, color: COL_AXIS,
-                                  fontFamily: "ui-monospace, Menlo, monospace", fontSize: 11 }}
-                  formatter={(v: number, name: string) => [v.toFixed(3), name]}
-                />
-                {variants.map((v) => (
-                  <Line key={v} dataKey={v} name={MODEL_LABEL(v)} stroke={colorOf(v)} strokeWidth={1.6}
-                        dot={{ r: 2.5, fill: colorOf(v) }} isAnimationActive={false} />
-                ))}
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-          <p className="chart-note">
-            Each point is one forecast session, averaged over the universe, scored once its {data.horizon} sessions
-            closed. Amber = champion, teal = EWMA baseline.
-          </p>
-        </>
-      )}
-    </div>
-  );
-}
-
 /** Forecast vs realized volatility for the trading universe (vol pipeline on GCP). */
 export default function VolTab() {
   const [reload, setReload] = useState(0);
@@ -267,7 +214,6 @@ export default function VolTab() {
     <div>
       <HorizonPicker data={data} horizon={horizon} onChange={setHorizon} />
       <Summary data={data} onRefresh={refresh} refreshing={refreshing} />
-      <LivePanel data={data} />
       <div className="vol-grid">
         <UniverseTable rows={data.rows} selected={symbol} onSelect={setSelected} />
         {symbol && (

@@ -138,7 +138,7 @@ def test_frozen_names_and_universe_resolution(market: MarketData) -> None:
 def test_models_and_views(market: MarketData) -> None:
     eng = Engine(market)
     opts = options()
-    assert {"har_shrunk", "ewma", "published"} <= set(opts["vol"]) and "qis" in opts["corr"]
+    assert {"har_shrunk", "ewma", "champion"} <= set(opts["vol"]) and "qis" in opts["corr"]
     with pytest.raises(ValueError, match="unknown vol model"):
         eng.decide(PortfolioSpec(vol_model="nope"))
     with pytest.raises(ValueError, match="horizon"):
@@ -192,3 +192,21 @@ def test_every_trade_has_a_reason(market: MarketData) -> None:
     assert all(r for r in t["reason"])
     # the reason is consistent with the marginal numbers it quotes
     np.testing.assert_allclose(t["gain"].dropna(), (t["mu"] - t["risk_prev"]).dropna())
+
+
+def test_champion_vol_uses_the_served_forecasts_else_fits_its_pooling(market: MarketData) -> None:
+    eng = Engine(market)
+    spec = PortfolioSpec(vol_model="champion", universe=Universe(symbols=tuple(SECTORS)))
+    fallback = eng.inputs(spec)                                   # nothing served: HAR fit here
+    assert fallback.provenance["vol"].startswith("har_shrunk fit here (no served champion")
+
+    t = market.session()
+    served = pd.DataFrame({"symbol": list(SECTORS), "as_of": t, "horizon": 3, "variant": "har_sector",
+                           "model_name": "vol-har-h3", "model_version": "7", "forecast_var": 0.004})
+    market.forecasts = pd.concat([served, served.assign(variant="ewma", forecast_var=0.009)])
+    eng = Engine(market)
+    inp = eng.inputs(spec)
+    assert inp.provenance["vol"] == "champion vol-har-h3 v7 (har_sector), served"
+    assert np.allclose(inp.vol ** 2, 0.004)                       # the champion's, not EWMA's
+    past = eng.inputs(spec, as_of=market.sessions[-30])            # another date: its pooling, fit here
+    assert past.provenance["vol"].startswith("har_sector fit here")

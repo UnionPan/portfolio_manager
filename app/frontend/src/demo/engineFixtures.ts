@@ -5,7 +5,7 @@ import type { EngineDecision, EngineOptions, EngineRow, EngineSpec } from "../ty
 const DEFAULT_SPEC: EngineSpec = {
   universe: { mode: "held", sectors: [], top_n: null, include_held: true },
   horizon: 3,
-  vol_model: "har_shrunk",
+  vol_model: "champion",
   corr_model: "qis",
   return_model: "implied_book",
   gamma: 5,
@@ -16,6 +16,7 @@ const DEFAULT_SPEC: EngineSpec = {
 export const demoEngineOptions: EngineOptions = {
   models: {
     vol: {
+      champion: "the registered champion, as served (HAR with its pooling for past dates)",
       har_shrunk: "HAR per stock, shrunk toward its sector (refit monthly)",
       har_sector: "HAR, one regression per sector (refit monthly)",
       ewma: "RiskMetrics EWMA, the baseline",

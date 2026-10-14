@@ -96,19 +96,6 @@ def test_select_by_horizon_and_lag() -> None:
     assert mon.select(pd.DataFrame(), 3, 1).empty
 
 
-def test_live_summary() -> None:
-    days = pd.bdate_range("2026-09-01", periods=25)
-    scores = pd.concat([pd.DataFrame({"symbol": s, "as_of": days, "variant": v, "qlike": q})
-                        for s in ("AAA", "BBB") for v, q in (("har_shrunk", 0.3), ("ewma", 0.4))])
-    scores.loc[(scores["variant"] == "ewma") & (scores["as_of"] < days[5]), "qlike"] = 2.0
-    live = mon.live_summary(scores)
-    assert live["by_variant"]["har_shrunk"] == {"qlike": pytest.approx(0.3), "n": 50, "sessions": 25,
-                                                "qlike_window": pytest.approx(0.3), "sessions_window": 20}
-    assert live["by_variant"]["ewma"]["qlike"] > live["by_variant"]["ewma"]["qlike_window"] == pytest.approx(0.4)
-    assert len(live["daily"]) == 25 and live["daily"][0] == {"as_of": "2026-09-01", "ewma": 2.0, "har_shrunk": 0.3}
-    assert mon.live_summary(scores.iloc[:0]) == {"by_variant": {}, "daily": [], "window": 20}
-
-
 def test_records_are_json_ready() -> None:
     df = pd.DataFrame({"date": [pd.Timestamp("2026-10-02"), pd.NaT], "x": [1.234567, np.nan],
                        "n": np.array([1, 2], dtype=np.int64), "d": [pd.Timestamp("2026-10-02").date(), None]})

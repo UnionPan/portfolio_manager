@@ -66,7 +66,7 @@ def synthetic_market(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class FakeVolLoader:
-    """Stands in for core.bq: synthetic bars, universe, published forecasts, backtest."""
+    """Stands in for vol.ServedSource: synthetic bars, universe, the champion's forecasts and backtest."""
 
     def __init__(self, fail: bool = False) -> None:
         from core import volmonitor as mon
@@ -112,16 +112,11 @@ class FakeVolLoader:
                              "sector": ["Mega-cap Tech", "Semiconductors", "Software"],
                              "asset_class": "stock"})
 
-    def forecasts(self) -> pd.DataFrame:
+    def forecasts(self, daily: pd.DataFrame) -> pd.DataFrame:
         return self._forecasts
 
     def backtest(self) -> pd.DataFrame:
         return self._backtest
-
-    def forecast_scores(self) -> pd.DataFrame:
-        f = self._forecasts[self._forecasts["lag"].notna()]
-        f = f.assign(as_of=f["as_of"] - pd.Timedelta(days=7))
-        return f.assign(target_var=f["forecast_var"], qlike=np.where(f["variant"] == "ewma", 0.4, 0.3))
 
 
 ENGINE_SECTORS = {"AAPL": "Mega-cap Tech", "MSFT": "Mega-cap Tech", "GOOG": "Mega-cap Tech",
@@ -247,9 +242,6 @@ def test_vol_overview(tmp_path: Path, synthetic_market: None) -> None:
     models = {m["name"]: m for m in body["models"]}
     assert models["har_shrunk"]["is_champion"] and models["ewma"]["is_baseline"]
     assert models["har_shrunk"]["qlike_backtest"] < models["ewma"]["qlike_backtest"]
-    assert models["har_shrunk"]["live"]["qlike"] == pytest.approx(0.3) and models["ewma"]["live"]["sessions"] == 1
-    assert body["live_window"] == 20 and len(body["live_daily"]) == 1
-    assert body["live_daily"][0]["ewma"] == pytest.approx(0.4)
     rows = {row["symbol"]: row for row in body["rows"]}
     assert set(rows) == {"AAPL", "NVDA", "SHOP"}
     assert rows["AAPL"]["weight"] > 0 and rows["SHOP"]["weight"] is None

@@ -107,35 +107,42 @@ class EwmaVol:
 
 
 @dataclass
-class PublishedVol:
-    """The forecasts the production pipeline published for t (BigQuery pm_ml.forecasts):
-    the champion of vol-har-h<H>. Only exists for sessions since publishing began."""
+class ChampionVol:
+    """The registered champion of vol-har-h<H>, as served by the dashboard backend
+    (app/backend/serving.py), which attaches its forecasts for the latest session to the
+    market data (MarketData.forecasts). For any other date, or when the champion can't be
+    served, HAR with the champion's pooling (sector-shrunk if unknown) is fit here instead,
+    and describe() says so."""
 
-    name: str = "published"
-    _rows: pd.DataFrame | None = field(default=None, repr=False)
+    name: str = "champion"
+    _fallback: dict[str, HarVol] = field(default_factory=dict, repr=False)
 
-    def _published(self) -> pd.DataFrame:
-        if self._rows is None:
-            from core import bq
+    def _served(self, view: MarketView, horizon: int) -> pd.DataFrame:
+        f = view.market.forecasts
+        if f is None or f.empty:
+            return pd.DataFrame()
+        return f[(f["as_of"] == view.t) & (f["horizon"] == horizon) & (f["variant"] != "ewma")]
 
-            self._rows = bq.forecasts()
-        return self._rows
-
-    def _champion(self, view: MarketView, horizon: int) -> pd.DataFrame:
-        f = self._published()
-        lag = f["lag"].fillna(0).astype(int) if "lag" in f else 0
-        f = f[(f["as_of"] == view.t) & (f["horizon"] == horizon) & (lag == cv.LAG) & (f["variant"] != "ewma")]
-        if f.empty:
-            raise ValueError(f"no published H={horizon} forecasts for {view.t.date()}")
-        return f
+    def _har(self, view: MarketView, horizon: int) -> HarVol:
+        f = view.market.forecasts
+        champ = f[(f["horizon"] == horizon) & (f["variant"] != "ewma")] if f is not None and len(f) else f
+        pooling = str(champ["variant"].iloc[0]).removeprefix("har_") if champ is not None and len(champ) else "shrunk"
+        return self._fallback.setdefault(pooling, HarVol(pooling))
 
     def forecast(self, view: MarketView, symbols: list[str], horizon: int) -> pd.Series:
-        f = self._champion(view, horizon)
-        return f.set_index("symbol")["forecast_var"].reindex(symbols)
+        served = self._served(view, horizon)
+        if served.empty:
+            return self._har(view, horizon).forecast(view, symbols, horizon)
+        return served.set_index("symbol")["forecast_var"].reindex(symbols)
 
     def describe(self, view: MarketView, horizon: int) -> str:
-        f = self._champion(view, horizon)
-        return f"published {f['model_name'].iloc[0]} v{f['model_version'].iloc[0]} ({f['variant'].iloc[0]})"
+        served = self._served(view, horizon)
+        if served.empty:
+            har = self._har(view, horizon)
+            return f"{har.name} fit here (no served champion for H={horizon} on {view.t.date()}): " \
+                   f"{har.describe(view, horizon)}"
+        r = served.iloc[0]
+        return f"champion {r['model_name']} v{r['model_version']} ({r['variant']}), served"
 
 
 @dataclass
@@ -159,7 +166,7 @@ VOL_MODELS: dict[str, tuple[Callable[[], Any], str]] = {
     "har_stock": (lambda: HarVol("stock"), "HAR, one regression per stock (refit monthly)"),
     "ewma": (EwmaVol, "RiskMetrics EWMA, the baseline"),
     "trailing": (TrailingVol, "trailing 1-year sample variance (the pre-engine method)"),
-    "published": (PublishedVol, "the production champion's published forecast (live dates only)"),
+    "champion": (ChampionVol, "the registered champion, as served (HAR with its pooling for past dates)"),
 }
 
 
