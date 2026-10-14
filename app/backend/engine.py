@@ -9,7 +9,7 @@
 Proposals only: nothing here can place an order. Market data (bars, dividends,
 universe, quotes) comes from BigQuery and is cached for CACHE_SECONDS together
 with the Engine, so model fits are reused across requests. The live check of
-the engine's reported risk (pm_ml.risk_scores) is read alongside, if present.
+the engine's measured risk calibration (docs/portfolio-engine.md) comes with each proposal.
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ from pydantic import BaseModel, Field
 from app.backend import frontier as fr
 from core import conventions as cv
 from core.engine import Engine, LongOnly, LongShort, MarketData, PortfolioSpec, Universe, options
-from core.engine import backtest as bt
 from core.engine.optimize import InfeasibleSpecError, flat_covariance, risk_contributions
 
 CACHE_SECONDS = 30 * 60
@@ -79,7 +78,6 @@ class SpecIn(BaseModel):
 @dataclass
 class _Loaded:
     engine: Engine
-    risk_scores: pd.DataFrame       # pm_ml.risk_scores, empty if the job has not run yet
     loaded_at: dt.datetime
     monotonic: float
     risk_free: tuple[float, dt.date] | None = None   # 3-month Treasury yield (FRED DGS3MO) and its date
@@ -98,25 +96,17 @@ def _earnings_from_bq() -> pd.DataFrame:
     return bq.earnings_events()
 
 
-def _scores_from_bq() -> pd.DataFrame:
-    from core import bq
-
-    start = pd.Timestamp.today().normalize() - pd.Timedelta(days=400)
-    return bq.risk_scores(start=start.date())
-
-
 class EngineData:
     """Market data and the Engine built on it, loaded once and cached. `market` returns a
-    MarketData (BigQuery by default); `scores` returns live risk scores."""
+    MarketData (BigQuery by default)."""
 
     def __init__(self, market: Callable[[], MarketData] | None = None,
-                 scores: Callable[[], pd.DataFrame] | None = None, ttl: float = CACHE_SECONDS,
+                 ttl: float = CACHE_SECONDS,
                  clock: Callable[[], float] = time.monotonic,
                  risk_free: Callable[[], tuple[float, dt.date] | None] | None = None,
                  earnings: Callable[[], pd.DataFrame] | None = None,
                  champions: Callable[[MarketData], pd.DataFrame] | None = None) -> None:
         self._market = market or MarketData.from_bigquery
-        self._scores = scores or _scores_from_bq
         # the lake's T-bill yield with the real data; none with injected (test) data unless given
         self._risk_free = risk_free or (_risk_free_from_bq if market is None else (lambda: None))
         self._earnings = earnings or (_earnings_from_bq if market is None else pd.DataFrame)
@@ -138,10 +128,6 @@ class EngineData:
                     except Exception as exc:   # serving down: "champion" fits HAR here and says so
                         logger.warning(f"no served champion forecasts: {exc}")
                 try:
-                    scores = self._scores()
-                except Exception:      # no live scores yet: proposals still work
-                    scores = pd.DataFrame()
-                try:
                     risk_free = self._risk_free()
                 except Exception:      # no macro table: the frontier falls back to the engine's cash rate
                     risk_free = None
@@ -149,7 +135,7 @@ class EngineData:
                     earnings = self._earnings()
                 except Exception:      # no calendar: the risk card just doesn't list reports
                     earnings = pd.DataFrame()
-                self._loaded = _Loaded(Engine(market), scores, dt.datetime.now(dt.UTC), self._clock(), risk_free,
+                self._loaded = _Loaded(Engine(market), dt.datetime.now(dt.UTC), self._clock(), risk_free,
                                        earnings)
             return self._loaded
 
@@ -184,16 +170,9 @@ def _rows(table: pd.DataFrame) -> list[dict[str, Any]]:
     return out
 
 
-def _risk_check(scores: pd.DataFrame, horizon: int) -> dict[str, Any]:
-    """How the reported risk has held up: live (pm_ml.risk_scores) and in the backtest (docs)."""
-    live = {}
-    if len(scores):
-        for p in ("book", "gmv_long_short"):
-            c = bt.calibration(scores, horizon, p)
-            if c is not None:
-                live[p] = {"sessions": c.sessions, "bias": _num(c.bias, 3), "lo": _num(c.lo, 3),
-                           "hi": _num(c.hi, 3)}
-    return {"live": live, "backtest": BACKTEST_BIAS.get(horizon, {})}
+def _risk_check(horizon: int) -> dict[str, Any]:
+    """How the reported risk held up in the backtest (docs/portfolio-engine.md, section 9)."""
+    return {"backtest": BACKTEST_BIAS.get(horizon, {})}
 
 
 # Realized / reported variance, 2020-01 to 2026-09, HAR shrunk x QIS (docs/portfolio-engine.md, section 9).
@@ -236,7 +215,7 @@ def decision(loaded: _Loaded, body: SpecIn, weights: dict[str, float]) -> dict[s
         "risk_by_sector": [{"sector": k, "share": _num(v, 4)}
                            for k, v in d.risk_by_sector.sort_values(ascending=False).items()],
         "provenance": s["provenance"], "dropped": s["dropped"], "frozen": s["frozen"],
-        "risk_check": _risk_check(loaded.risk_scores, h),
+        "risk_check": _risk_check(h),
         "loaded_at": loaded.loaded_at.isoformat(timespec="seconds"),
     }
 

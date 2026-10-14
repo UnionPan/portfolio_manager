@@ -166,7 +166,7 @@ def _client(tmp_path: Path, completion_fn=None, vol_loader=None, engine_data=Non
         memo_dir=memo_dir, proposal_dir=proposal_dir,
         completion_fn=completion_fn,
         vol_data=VolData(vol_loader or FakeVolLoader()),
-        engine_data=engine_data or EngineData(FakeEngineMarket(), scores=pd.DataFrame),
+        engine_data=engine_data or EngineData(FakeEngineMarket()),
         # never Robinhood from a test, whatever PM_POSITIONS_AUTO_SYNC says in .env
         positions_sync=PositionsSync(tmp_path / "positions.csv", auto=False, client_factory=_no_broker),
     )
@@ -350,23 +350,19 @@ def test_engine_spec_choices(tmp_path: Path, synthetic_market: None) -> None:
     assert client.post("/api/engine/decide", json={"gamma": -1}).status_code == 422
 
 
-def test_engine_data_is_cached_until_refresh_and_reports_live_risk(tmp_path: Path, synthetic_market: None) -> None:
+def test_engine_data_is_cached_until_refresh(tmp_path: Path, synthetic_market: None) -> None:
     market = FakeEngineMarket()
-    days = pd.bdate_range("2026-01-02", periods=60)
-    scores = pd.DataFrame({"as_of": np.repeat(days, 2), "horizon": 3, "portfolio": "book",
-                           "predicted": 1e-4, "reported": 1e-4,
-                           "realized": np.random.default_rng(0).normal(0, 0.01, 120)})
-    client = _client(tmp_path, engine_data=EngineData(market, scores=lambda: scores))
+    client = _client(tmp_path, engine_data=EngineData(market))
     client.get("/api/engine/options")
-    live = client.post("/api/engine/decide", json={}).json()["risk_check"]["live"]["book"]
-    assert market.calls == 1 and live["sessions"] == 60 and 0.6 < live["bias"] < 1.6
+    client.post("/api/engine/decide", json={})
+    assert market.calls == 1
     assert client.post("/api/engine/refresh").json() == {"ok": True}
     client.get("/api/engine/options")
     assert market.calls == 2
 
 
 def test_engine_unavailable_is_a_clear_503(tmp_path: Path, synthetic_market: None) -> None:
-    client = _client(tmp_path, engine_data=EngineData(FakeEngineMarket(fail=True), scores=pd.DataFrame))
+    client = _client(tmp_path, engine_data=EngineData(FakeEngineMarket(fail=True)))
     r = client.post("/api/engine/decide", json={})
     assert r.status_code == 503 and "credentials" in r.json()["detail"]
 

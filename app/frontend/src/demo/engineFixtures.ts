@@ -90,7 +90,7 @@ export function demoEngineDecision(spec: EngineSpec): EngineDecision {
     },
     dropped: {},
     frozen: [],
-    risk_check: { live: {}, backtest: { book: 0.92, gmv_long_only: 1.10, gmv_long_short: 1.55 } },
+    risk_check: { backtest: { book: 0.92, gmv_long_only: 1.10, gmv_long_short: 1.55 } },
     loaded_at: demoEngineOptions.loaded_at,
   };
 }

@@ -17,7 +17,7 @@ Implemented in `core/engine` (spec, point-in-time data, model registries, optimi
 - Trades execute at the **close of session t+1** (market-on-close or late in the day).
   One session passes between the information and the trade.
 - Prices are a total-return index P_{i,s}: official close, split-adjusted, with dividends reinvested at the ex-date close (`pm_lake.dividends`).
-- Supported holding horizons: **H ∈ {1, 3, 5, 10, 21} sessions**; each has its own vol model, evaluation and (when promoted) published forecasts.
+- Supported holding horizons: **H ∈ {1, 3, 5, 10, 21} sessions**; each has its own registered vol model, whose @champion the dashboard serves (`app/backend/serving.py`).
 - For holding horizon H, the targets are, componentwise:
   - simple return R_{i,t,H} = P_{i,t+1+H} / P_{i,t+1} − 1
   - log return X_{i,t,H} = log(P_{i,t+1+H} / P_{i,t+1})
@@ -58,7 +58,7 @@ Each is chosen by name from a registry, per spec.
   - μ̂: rank IC with realized R_{t,H}, calibration (realized on forecast), Diebold-Mariano tests against the zero forecast.
   - Σ̂: QLIKE of the diagonal against R², minimum-variance and random-portfolio tests on realized R_{t,H}.
 - **Decisions:** walk-forward with point-in-time data, net of costs (realized utility, Sharpe, turnover, drawdown) against baselines (current book, equal weight, equal risk), with significance.
-- Everything is logged to MLflow; production inputs are published daily and live-scored like the vol forecasts.
+- Training is logged to MLflow; the dashboard serves the registered champion and computes everything else on request.
 
 ## 6. Success criteria
 
@@ -122,7 +122,7 @@ eng.decide(spec, as_of="2025-04-08")                   # any past session: only 
 
 **Dashboard.** The Optimizer tab (`app/backend/engine.py`, `app/frontend/src/components/OptimizerTab.tsx`) runs `decide` on the book in `data/positions/positions.csv`.
 Pick the universe (held names, sectors, the whole universe, top N by liquidity), the horizon, the three models, γ and the limits.
-It shows the reported vol with the model and flat-check numbers, the trade list with reasons, risk by sector, provenance, and how the reported risk has held up (section 9, live once `risk-evaluate` has scored).
+It shows the reported vol with the model and flat-check numbers, the trade list with reasons, risk by sector, provenance, and how the reported risk held up in the backtest (section 9).
 Market data is cached for 30 minutes; **Reload data** refreshes it.
 
 **Agents.** The portfolio agent's `engine_proposal` tool (`agents/tools/portfolio_tools.py`) takes the same choices plus Black-Litterman views (expected return over the holding period) and returns the explained trade list.
@@ -189,9 +189,7 @@ The default stays HAR × QIS: the lowest or nearly lowest realized risk everywhe
 - A worst-case optimizer (minimize the larger of model and flat variance) lowered realized minimum-variance risk by 4-10% in an experiment, but its own reported risk is again understated.
   It is a candidate for the decision backtests (M5), not the default.
 
-**Live.**
-The `risk-evaluate` job scores the default model every session since 2025 at every horizon (`pm_ml.risk_scores`, MLflow `risk-model-live`).
-If the whole 90% interval of realized over reported variance for the discretionary-style books, over the last 126 sessions, lies above 1.5 or below 0.67, it emails the single alert address.
+These numbers come from `core/engine/backtest.py` (`risk_backtest`), run from a notebook when the risk models change; no job re-scores them on a schedule.
 
 ## 10. Return models and net performance (measured)
 
@@ -222,7 +220,7 @@ The provenance names the IC used, so a signal whose record fades switches itself
 **Does it earn money net of costs?**
 `core/engine/decisions.py` replays a policy every H sessions: decide on data through t, trade at the next close paying half-spreads and borrow, hold H sessions, let the book drift, repeat.
 Universe: the 60 most liquid stocks with a year of history at each date; 2020-01 to 2026-09; γ = 5 unless noted; long-only books at most 10% per name; long/short books gross 150%, net 0-100%, at most 10% per name.
-The weekly `decision-backtest` job keeps this current in MLflow.
+`decision_backtest` runs from a notebook; no job re-runs it on a schedule.
 
 At H = 5:
 

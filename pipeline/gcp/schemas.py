@@ -3,9 +3,8 @@
     python pipeline/gcp/schemas.py        # rewrites pipeline/gcp/schemas/*.json
 
 The AWS collectors write Parquet with the pyarrow schemas in
-pm_pipeline/lake.py, and the forecast job with the one in
-vol_pipeline/settings.py; BigQuery reads the same files, so its table
-schemas are derived from them rather than maintained by hand. A test fails
+pm_pipeline/lake.py; BigQuery reads the same files, so its table schemas
+are derived from them rather than maintained by hand. A test fails
 if the JSON files drift from the code.
 """
 
@@ -21,7 +20,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from pm_pipeline import lake  # noqa: E402
-from vol_pipeline import settings as ml  # noqa: E402
 
 OUT = HERE / "schemas"
 
@@ -51,9 +49,7 @@ def bq_schema(schema: pa.Schema) -> list[dict[str, str]]:
 
 
 def render() -> dict[str, str]:
-    tables = {**lake.SCHEMAS, "forecasts": ml.FORECASTS_SCHEMA, "backtest": ml.BACKTEST_SCHEMA,
-              "forecast_scores": ml.SCORES_SCHEMA, "risk_scores": ml.RISK_SCORES_SCHEMA}
-    return {name: json.dumps(bq_schema(schema), indent=2) + "\n" for name, schema in tables.items()}
+    return {name: json.dumps(bq_schema(schema), indent=2) + "\n" for name, schema in lake.SCHEMAS.items()}
 
 
 def main() -> None:

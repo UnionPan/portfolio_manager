@@ -212,13 +212,6 @@ export interface EngineRow {
   reason: string;
 }
 
-export interface EngineCalibration {
-  sessions: number;
-  bias: number;   // realized / reported variance
-  lo: number | null;
-  hi: number | null;
-}
-
 export interface EngineDecision {
   note: string;
   spec: EngineSpec;
@@ -246,8 +239,7 @@ export interface EngineDecision {
   dropped: Record<string, string[]>;
   frozen: string[];
   risk_check: {
-    live: Record<string, EngineCalibration>;
-    backtest: Record<string, number>;
+    backtest: Record<string, number>;   // realized / reported variance, 2020-26 (docs/portfolio-engine.md)
   };
   loaded_at: string;
 }

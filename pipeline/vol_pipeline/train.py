@@ -19,8 +19,9 @@ run per candidate:
     har_shrunk   HAR per stock, shrunk toward its sector
     har_sector   HAR, one regression per sector
 
-All candidates are scored on the same purged walk-forward rows and published
-for the dashboard (BigQuery pm_ml.backtest; also the run's artifact backtest/).
+All candidates are scored on the same purged walk-forward rows, kept as the run's
+artifact backtest/predictions.parquet (the dashboard shows the champion's, via
+app/backend/serving.py).
 The evaluation (vol_pipeline/assess.py, logged per model and as the run's
 evaluation.html) covers QLIKE overall, per sector, per year, per market regime,
 for young listings and earnings windows; Diebold-Mariano tests against EWMA;
@@ -152,10 +153,10 @@ def _model_metrics(row: pd.Series) -> dict[str, float]:
 
 def run(daily: pd.DataFrame, universe: pd.DataFrame, *, horizon: int = settings.DEFAULT_HORIZON,
         lag: int = settings.LAG, eval_start: str = settings.EVAL_START, register: bool = True,
-        dataset_source: str | None = None, backtest_dir: str | None = settings.BACKTEST_DIR,
+        dataset_source: str | None = None,
         events: pd.DataFrame | None = None) -> Result:
     """Train, evaluate and maybe promote the model for one holding horizon.
-    backtest_dir=None skips publishing the walk-forward predictions."""
+    """
     import mlflow
 
     from vol_pipeline import plots
@@ -187,8 +188,7 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, horizon: int = settings.
 
         wide, seconds = walk_forward_all(ds, sectors, eval_start)
         scores = score_all(wide, sectors)
-        if backtest_dir:
-            _publish_backtest(wide, parent.info.run_id, settings.backtest_uri(horizon, backtest_dir), horizon, lag)
+        _log_backtest(wide, parent.info.run_id, horizon, lag)
         a = assess.assess(wide, ds, names, horizon=horizon, lag=lag, events=events)
         for c in CANDIDATES:
             s = scores.loc[c.name]
@@ -256,13 +256,11 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, horizon: int = settings.
         return Result(parent.info.run_id, scores, winner, chosen, version, promoted, decision.reasons, a)
 
 
-def _publish_backtest(wide: pd.DataFrame, run_id: str, uri: str, horizon: int, lag: int) -> None:
-    """Every candidate's walk-forward forecasts, long format: to `uri` (BigQuery
-    pm_ml.backtest reads the GCS file) and as this run's artifact backtest/."""
+def _log_backtest(wide: pd.DataFrame, run_id: str, horizon: int, lag: int) -> None:
+    """Every candidate's walk-forward forecasts, long format, as this run's artifact backtest/."""
     import mlflow
     import pyarrow as pa
-
-    from vol_pipeline import data
+    import pyarrow.parquet as pq
 
     long = wide.melt(id_vars=["symbol", "date", "target"], value_vars=[c.name for c in CANDIDATES],
                      var_name="model", value_name="forecast_var")
@@ -270,13 +268,10 @@ def _publish_backtest(wide: pd.DataFrame, run_id: str, uri: str, horizon: int, l
         date=lambda d: d["date"].dt.date, run_id=run_id, horizon=horizon, lag=lag)
     table = pa.Table.from_pandas(long[settings.BACKTEST_SCHEMA.names], schema=settings.BACKTEST_SCHEMA,
                                  preserve_index=False)
-    data.write_parquet(table, uri)
     with tempfile.TemporaryDirectory() as tmp:
         local = Path(tmp) / "predictions.parquet"
-        data.write_parquet(table, str(local))
+        pq.write_table(table, local, compression="snappy")
         mlflow.log_artifact(str(local), "backtest")
-    mlflow.set_tag("backtest_uri", uri)
-    log.info("published %d backtest rows -> %s", table.num_rows, uri)
 
 
 def _log_code() -> None:
@@ -361,8 +356,6 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--data-as-of", default=None,
                     help="read the data as it was at this UTC time (a past run's data.read_at tag)")
     ap.add_argument("--data-end", default=None, help="the last bar date to read (a past run's data.end tag)")
-    ap.add_argument("--backtest-dir", default=settings.BACKTEST_DIR,
-                    help="where to publish the walk-forward predictions ('' to skip)")
     args = ap.parse_args(argv)
 
     tracking.setup_logging()
@@ -384,7 +377,7 @@ def main(argv: list[str] | None = None) -> None:
         try:
             result = run(daily, universe, horizon=horizon, eval_start=args.eval_start,
                          register=not args.no_register, dataset_source=source,
-                         backtest_dir=args.backtest_dir or None, events=events)
+                         events=events)
             log.info("h%d run %s: winner %s, chosen %s, version %s, promoted %s", horizon,
                      result.run_id, result.winner, result.chosen, result.model_version, result.promoted)
         except Exception as exc:  # train the other horizons, then fail the job

@@ -329,7 +329,6 @@ function SectorRisk({ d }: { d: EngineDecision }) {
 }
 
 function Accuracy({ d }: { d: EngineDecision }) {
-  const live = Object.entries(d.risk_check.live);
   const backtest = Object.entries(d.risk_check.backtest);
   const h = d.summary.horizon;
   return (
@@ -340,18 +339,14 @@ function Accuracy({ d }: { d: EngineDecision }) {
         Heavily hedged books run above 1: read their vol as a floor.
       </p>
       <table className="opt-acc">
-        <thead><tr><th>Books</th><th>Backtest 2020-26</th><th>Live, last {live[0]?.[1].sessions ?? 126} sessions</th></tr></thead>
+        <thead><tr><th>Books</th><th>Backtest 2020-26</th></tr></thead>
         <tbody>
-          {backtest.map(([p, b]) => {
-            const l = d.risk_check.live[p];
-            return (
-              <tr key={p}>
-                <td>{PORTFOLIO_LABEL[p] ?? p}</td>
-                <td>{b.toFixed(2)}</td>
-                <td>{l ? `${l.bias.toFixed(2)}${l.lo != null && l.hi != null ? ` (${l.lo.toFixed(2)}-${l.hi.toFixed(2)})` : ""}` : "pending"}</td>
-              </tr>
-            );
-          })}
+          {backtest.map(([p, b]) => (
+            <tr key={p}>
+              <td>{PORTFOLIO_LABEL[p] ?? p}</td>
+              <td>{b.toFixed(2)}</td>
+            </tr>
+          ))}
         </tbody>
       </table>
       <h2 className="opt-sub-h">Where the numbers come from</h2>

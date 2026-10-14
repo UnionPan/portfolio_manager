@@ -10,7 +10,7 @@ the equivalent programmatic entry points.
 |-----|---------------|
 | **Tape** (top line) | the account right now: value, today's move, unrealized P&L, leverage, margin or cash, and when it was synced |
 | **Overview** | the account (with a *Refresh* button that pulls positions from Robinhood); the efficient frontier of your names from the engine's forecasts, with your account at its real leverage and the capital market line; the next sessions' risk (typical and bad-case moves, market exposure, the names and sectors driving it, earnings in the window); and a sector pie to click through, over the positions table |
-| **Volatility** | published forecasts against realized volatility, per name |
+| **Volatility** | each horizon's served champion forecast against realized volatility, per ticker, with its training backtest |
 | **Optimizer** | the portfolio engine's proposal for a spec, explained name by name |
 | **Research** | run the research agent on a question; browse and render saved memos |
 | **Rebalance** | run the portfolio agent for a proposal; browse and render saved proposals |
