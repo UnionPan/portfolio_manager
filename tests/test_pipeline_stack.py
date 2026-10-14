@@ -14,6 +14,7 @@ from aws_cdk.assertions import Match, Template  # noqa: E402
 PIPELINE = Path(__file__).resolve().parent.parent / "pipeline"
 sys.path.insert(0, str(PIPELINE))
 from data_stack import DataPipelineStack  # noqa: E402
+from pm_pipeline import lake  # noqa: E402
 
 EMAIL = json.loads((PIPELINE / "cdk.json").read_text())["context"]["alert_email"]
 
@@ -90,7 +91,8 @@ def test_schedules_run_in_new_york_time(template: Template) -> None:
     schedules = template.find_resources("AWS::Scheduler::Schedule")
     by_name = {s["Properties"]["Name"]: s["Properties"] for s in schedules.values()}
     assert set(by_name) == {"pm-token-keeper", "pm-collect-quotes", "pm-end-of-day",
-                            "pm-daily-history", "pm-dividends", "pm-macro", "pm-cost-tag"}
+                            "pm-daily-history", "pm-dividends", "pm-macro", "pm-cost-tag",
+                            "pm-fundamentals", "pm-insider-trades", "pm-short-interest", "pm-analyst-ratings"}
     for props in by_name.values():
         assert props["ScheduleExpressionTimezone"] == "America/New_York"
     assert by_name["pm-collect-quotes"]["ScheduleExpression"] == "cron(0/5 9-16 ? * MON-FRI *)"
@@ -98,11 +100,13 @@ def test_schedules_run_in_new_york_time(template: Template) -> None:
     # daily bars are published after the evening: collect them the next morning
     assert by_name["pm-daily-history"]["ScheduleExpression"] == "cron(0 7 ? * TUE-SAT *)"
     assert by_name["pm-dividends"]["ScheduleExpression"] == "cron(30 6 ? * TUE-SAT *)"
+    assert by_name["pm-fundamentals"]["ScheduleExpression"] == "cron(0 5 ? * SAT *)"
+    assert by_name["pm-analyst-ratings"]["ScheduleExpression"] == "cron(15 18 ? * MON-FRI *)"
 
 
 def test_lambdas_are_arm64_python313(template: Template) -> None:
     fns = template.find_resources("AWS::Lambda::Function")
-    assert len(fns) == 6
+    assert len(fns) == 10
     for fn in fns.values():
         assert fn["Properties"]["Runtime"] == "python3.13"
         assert fn["Properties"]["Architectures"] == ["arm64"]
@@ -121,15 +125,24 @@ def test_only_token_keeper_can_write_the_session(template: Template) -> None:
 def test_every_job_has_a_failure_alarm(template: Template) -> None:
     fns = template.find_resources("AWS::Lambda::Function")
     alarms = template.find_resources("AWS::CloudWatch::Alarm")
-    assert len(alarms) == len(fns) == 6
+    assert len(alarms) == len(fns) == 10
 
 
 def test_glue_tables(template: Template) -> None:
     tables = {t["Properties"]["TableInput"]["Name"]: t["Properties"]["TableInput"]
               for t in template.find_resources("AWS::Glue::Table").values()}
-    assert set(tables) == {"bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe", "dividends"}
+    assert set(tables) == {"bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe", "dividends",
+                           "fundamentals", "insider_trades", "short_interest", "analyst_ratings"}
     partitioned = {n for n, t in tables.items() if t.get("PartitionKeys")}
-    assert partitioned == {"bars_1m", "quotes", "earnings"}
+    assert partitioned == {"bars_1m", "quotes", "earnings", "analyst_ratings"}
+    # the columns are the lake's schemas
+    names = [c["Name"] for c in tables["insider_trades"]["StorageDescriptor"]["Columns"]]
+    assert names == lake.INSIDER_SCHEMA.names
+
+
+def test_sec_requests_name_the_alert_address(template: Template) -> None:
+    for fn in template.find_resources("AWS::Lambda::Function").values():
+        assert fn["Properties"]["Environment"]["Variables"]["SEC_CONTACT"] == EMAIL
 
 
 def test_gcp_mirror_role_is_read_only_and_trusts_one_google_identity(template: Template) -> None:
@@ -150,7 +163,7 @@ def test_gcp_mirror_role_is_read_only_and_trusts_one_google_identity(template: T
     # it can read everything the mirror copies (pipeline/gcp/main.tf: the tables and snapshots/)
     readable = json.dumps([p["Properties"]["PolicyDocument"] for p in template.find_resources("AWS::IAM::Policy").values()
                            if any(r.get("Ref") == role_id for r in p["Properties"]["Roles"])])
-    for prefix in ("bars_1d", "universe", "dividends", "history"):
+    for prefix in ("bars_1d", "universe", "dividends", "fundamentals", "insider_trades", "history"):
         assert f"/{prefix}/*" in readable
 
 

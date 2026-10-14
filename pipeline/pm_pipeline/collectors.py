@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 SOURCE = "robinhood"
 BARS_BATCH = 10     # get_equity_historicals / get_index_historicals: max 10 per call
 QUOTES_BATCH = 20   # get_equity_quotes: closes are dropped above 20 (we don't need them)
+RATINGS_BATCH = 75  # get_equity_analyst_ratings: max 75 per call
 INDEX_WINDOW_DAYS = 730  # get_index_historicals rejects day-bar ranges over ~1,000 days
 
 
@@ -319,3 +320,30 @@ def fetch_earnings_history(client: ToolCaller, symbols: list[str],
             if row:
                 rows.append(row)
     return dedupe_earnings(rows)
+
+
+def _int(v: Any) -> int | None:
+    return None if v in (None, "") else int(v)
+
+
+def fetch_analyst_ratings(client: ToolCaller, symbols: list[str], today: date,
+                          ingested_at: datetime) -> list[dict[str, Any]]:
+    """Today's buy/hold/sell counts and price targets; symbols without coverage are left out."""
+    rows = []
+    for batch in chunks(symbols, RATINGS_BATCH):
+        data = client.call_tool("get_equity_analyst_ratings", {"symbols": batch})["data"]
+        for r in data.get("results", []):
+            rating = r.get("ratings")
+            if not rating:
+                continue
+            rows.append({
+                "symbol": r["symbol"].upper(), "snapshot_date": today,
+                "buy": _int(rating.get("num_buy_ratings")), "hold": _int(rating.get("num_hold_ratings")),
+                "sell": _int(rating.get("num_sell_ratings")),
+                "target_high": _float(rating.get("high_price_target")),
+                "target_low": _float(rating.get("low_price_target")),
+                "target_mean": _float(rating.get("mean_price_target")),
+                "updated_at": parse_ts(rating.get("updated_at")),
+                "source": SOURCE, "ingested_at": ingested_at,
+            })
+    return rows

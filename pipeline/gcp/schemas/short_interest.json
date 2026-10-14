@@ -1,0 +1,57 @@
+[
+  {
+    "name": "symbol",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "settlement_date",
+    "type": "DATE",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "short_shares",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "previous_short_shares",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "avg_daily_volume",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "days_to_cover",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "change_pct",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "revision_flag",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "split_flag",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "source",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "ingested_at",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE"
+  }
+]

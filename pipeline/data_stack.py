@@ -6,6 +6,11 @@
       ├─ 16:30 weekdays       → end_of_day     (1-minute bars, merge quotes)
       ├─ 07:00 Tue-Sat        → daily_history  (previous session's daily bars since 2016, earnings)
       ├─ 18:00 weekdays       → macro          (FRED, all vintages)
+      ├─ 06:30 Tue-Sat        → dividends      (Yahoo, since 2016)
+      ├─ Sat 05:00            → fundamentals   (SEC XBRL facts, append-only)
+      ├─ 06:45 Tue-Sat        → insider_trades (SEC Form 4, append-only)
+      ├─ 07:15 Tue-Sat        → short_interest (FINRA, twice-monthly figures)
+      ├─ 18:15 weekdays       → analyst_ratings (Robinhood, daily snapshot)
       └─ 07:00 daily          → Cost Explorer: keep the `project` cost-allocation tag active
     S3 (Parquet)  ←→  Glue tables (partition projection)  ←  Athena workgroup `pm`
     Failures and budget  →  SNS topic  →  one email address, nothing else
@@ -18,6 +23,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pyarrow as pa
 from aws_cdk import CfnOutput, Duration, RemovalPolicy, Stack, TimeZone
 from aws_cdk import aws_athena as athena
 from aws_cdk import aws_budgets as budgets
@@ -34,6 +40,7 @@ from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sns_subscriptions as subs
 from aws_cdk import aws_ssm as ssm
 from constructs import Construct
+from pm_pipeline import lake
 
 PIPELINE_DIR = Path(__file__).resolve().parent
 PROJECT_TAG = ("project", "portfolio-manager")
@@ -44,43 +51,16 @@ SDK_PANDAS_LAYER = "/aws/service/aws-sdk-pandas/3.17.1/py3.13/arm64/layer-arn"
 PARTITIONS_FROM = "2016-01-01"   # earliest `dt` Athena will consider (room for backfills)
 MONTHLY_BUDGET_USD = 10
 # Tables copied to the GCP mirror (everything except Athena's scratch results)
-MIRRORED_TABLES = ("bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe", "dividends")
+MIRRORED_TABLES = ("bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe", "dividends",
+                   "fundamentals", "insider_trades", "short_interest", "analyst_ratings")
 
-# (name, type) per table; `dt` partitions are added by projection.
-BARS_COLUMNS = [
-    ("symbol", "string"), ("ts", "timestamp"), ("open", "double"), ("high", "double"),
-    ("low", "double"), ("close", "double"), ("volume", "bigint"), ("session", "string"),
-    ("asset_class", "string"), ("source", "string"), ("ingested_at", "timestamp"),
-]
-QUOTES_COLUMNS = [
-    ("snapshot_ts", "timestamp"), ("symbol", "string"), ("bid", "double"), ("ask", "double"),
-    ("last_trade_price", "double"), ("last_trade_ts", "timestamp"), ("bid_ts", "timestamp"),
-    ("ask_ts", "timestamp"), ("previous_close", "double"), ("previous_close_date", "date"),
-    ("state", "string"), ("source", "string"), ("observed_at", "timestamp"),
-]
-MACRO_COLUMNS = [
-    ("series_id", "string"), ("date", "date"), ("value", "double"),
-    ("realtime_start", "date"), ("realtime_end", "date"), ("ingested_at", "timestamp"),
-]
-DAILY_COLUMNS = [
-    ("symbol", "string"), ("date", "date"), ("open", "double"), ("high", "double"),
-    ("low", "double"), ("close", "double"), ("volume", "bigint"), ("asset_class", "string"),
-    ("adjustment", "string"), ("source", "string"), ("ingested_at", "timestamp"),
-]
-EARNINGS_COLUMNS = [
-    ("symbol", "string"), ("fiscal_year", "int"), ("fiscal_quarter", "int"),
-    ("report_date", "date"), ("timing", "string"), ("verified", "boolean"),
-    ("eps_estimate", "double"), ("eps_actual", "double"), ("source", "string"),
-    ("ingested_at", "timestamp"),
-]
-DIVIDENDS_COLUMNS = [
-    ("symbol", "string"), ("ex_date", "date"), ("amount", "double"), ("source", "string"),
-    ("ingested_at", "timestamp"),
-]
-UNIVERSE_COLUMNS = [
-    ("symbol", "string"), ("name", "string"), ("asset_class", "string"), ("sector", "string"),
-    ("reason", "string"), ("snapshot_date", "date"), ("history_start", "date"),
-]
+# Parquet -> Glue/Athena column types; the columns come from the lake's schemas (pm_pipeline.lake)
+HIVE_TYPES = {pa.string(): "string", pa.date32(): "date", pa.float64(): "double", pa.int64(): "bigint",
+              pa.int32(): "int", pa.bool_(): "boolean", lake.TS: "timestamp"}
+
+
+def glue_columns(schema: pa.Schema) -> list[tuple[str, str]]:
+    return [(f.name, HIVE_TYPES[f.type]) for f in schema]
 
 
 class DataPipelineStack(Stack):
@@ -149,6 +129,7 @@ class DataPipelineStack(Stack):
                     "TOKEN_PARAMETER": TOKEN_PARAMETER,
                     "FRED_KEY_PARAMETER": FRED_KEY_PARAMETER,
                     "REFRESH_BELOW_DAYS": "2",
+                    "SEC_CONTACT": alert_email,   # SEC wants a contact in the User-Agent
                 },
             )
             return fn
@@ -179,11 +160,29 @@ class DataPipelineStack(Stack):
             "macro", "macro", memory=1024, timeout=Duration.minutes(15),
             retries=0, max_age=Duration.hours(2),
             description="FRED series with all vintages")
+        fundamentals = function(
+            # ~3M facts for ~150 companies held in memory while the table is rewritten
+            "fundamentals", "fundamentals", memory=3008, timeout=Duration.minutes(15),
+            retries=1, max_age=Duration.hours(6),
+            description="Every XBRL fact in the stocks' SEC filings, append-only by filing")
+        insider = function(
+            "insider-trades", "insider_trades", memory=1024, timeout=Duration.minutes(10),
+            retries=1, max_age=Duration.hours(2),
+            description="SEC Form 4 insider transactions filed in the past week, append-only by filing")
+        short_interest = function(
+            "short-interest", "short_interest", memory=512, timeout=Duration.minutes(5),
+            retries=1, max_age=Duration.hours(2),
+            description="FINRA short interest since 2017, the last 120 days refetched nightly")
+        analyst = function(
+            "analyst-ratings", "analyst_ratings", memory=512, timeout=Duration.minutes(2),
+            retries=1, max_age=Duration.hours(2),
+            description="Today's analyst ratings and price targets (Robinhood), a daily snapshot")
 
         bucket.grant_read(token_keeper)
-        for fn in (quotes, end_of_day, daily_history, dividends, macro):
+        for fn in (quotes, end_of_day, daily_history, dividends, macro, fundamentals, insider, short_interest,
+                   analyst):
             bucket.grant_read_write(fn)
-        for fn in (token_keeper, quotes, end_of_day, daily_history):
+        for fn in (token_keeper, quotes, end_of_day, daily_history, analyst):
             fn.add_to_role_policy(read_token)
         # Only the token keeper may rotate the session (refresh tokens are single-use).
         token_keeper.add_to_role_policy(iam.PolicyStatement(
@@ -218,6 +217,22 @@ class DataPipelineStack(Stack):
         scheduler.Schedule(self, "MacroSchedule", schedule_name="pm-macro",
                            schedule=cron(minute="0", hour="18", week_day="MON-FRI"),
                            target=invoke(macro, Duration.hours(2)))
+        scheduler.Schedule(self, "FundamentalsSchedule", schedule_name="pm-fundamentals",
+                           description="SEC XBRL facts, weekly (filings come quarterly)",
+                           schedule=cron(minute="0", hour="5", week_day="SAT"),
+                           target=invoke(fundamentals, Duration.hours(6)))
+        scheduler.Schedule(self, "InsiderSchedule", schedule_name="pm-insider-trades",
+                           description="Form 4 filings of the past week",
+                           schedule=cron(minute="45", hour="6", week_day="TUE-SAT"),
+                           target=invoke(insider, Duration.hours(2)))
+        scheduler.Schedule(self, "ShortInterestSchedule", schedule_name="pm-short-interest",
+                           description="FINRA short interest, last 120 days",
+                           schedule=cron(minute="15", hour="7", week_day="TUE-SAT"),
+                           target=invoke(short_interest, Duration.hours(2)))
+        scheduler.Schedule(self, "AnalystSchedule", schedule_name="pm-analyst-ratings",
+                           description="Analyst ratings snapshot after the close",
+                           schedule=cron(minute="15", hour="18", week_day="MON-FRI"),
+                           target=invoke(analyst, Duration.hours(2)))
         # Budgets can only filter on a cost-allocation tag once it is activated, and
         # AWS only lets you activate it after it has seen the tag on billed resources
         # (up to a day after the first deploy). Re-asserting it daily is free.
@@ -241,6 +256,10 @@ class DataPipelineStack(Stack):
             (daily_history, 1, "daily bars / earnings job failed"),
             (dividends, 1, "dividends job failed (Yahoo refusing requests?)"),
             (macro, 1, "macro (FRED) job failed"),
+            (fundamentals, 1, "fundamentals (SEC XBRL) job failed"),
+            (insider, 1, "insider trades (SEC Form 4) job failed"),
+            (short_interest, 1, "short interest (FINRA) job failed"),
+            (analyst, 1, "analyst ratings job failed"),
         ):
             alarm = cw.Alarm(
                 self, f"{fn.node.id}Errors", alarm_name=f"{fn.function_name}-errors",
@@ -319,20 +338,28 @@ class DataPipelineStack(Stack):
             t.node.add_dependency(database)
             return t
 
-        table("bars_1m", BARS_COLUMNS, partitioned=True,
+        table("bars_1m", glue_columns(lake.BARS_SCHEMA), partitioned=True,
               description="1-minute regular-session bars, raw prices, dt = US/Eastern date")
-        table("quotes", QUOTES_COLUMNS, partitioned=True,
+        table("quotes", glue_columns(lake.QUOTES_SCHEMA), partitioned=True,
               description="Bid/ask/last snapshots every 5 minutes in market hours")
-        table("macro_daily", MACRO_COLUMNS, partitioned=False,
+        table("macro_daily", glue_columns(lake.MACRO_SCHEMA), partitioned=False,
               description="FRED observations with every vintage (realtime_start/end)")
-        table("bars_1d", DAILY_COLUMNS, partitioned=False,
+        table("bars_1d", glue_columns(lake.DAILY_SCHEMA), partitioned=False,
               description="Official daily bars since 2016, split-adjusted, rewritten nightly")
-        table("earnings", EARNINGS_COLUMNS, partitioned=True,
+        table("earnings", glue_columns(lake.EARNINGS_SCHEMA), partitioned=True,
               description="Earnings dates and EPS as known on each snapshot date (dt)")
-        table("universe", UNIVERSE_COLUMNS, partitioned=False,
+        table("universe", glue_columns(lake.UNIVERSE_SCHEMA), partitioned=False,
               description="The collection universe (latest snapshot)")
-        table("dividends", DIVIDENDS_COLUMNS, partitioned=False,
+        table("dividends", glue_columns(lake.DIVIDENDS_SCHEMA), partitioned=False,
               description="Cash dividends since 2016 (ex-date, amount on today's share basis)")
+        table("fundamentals", glue_columns(lake.FUNDAMENTALS_SCHEMA), partitioned=False,
+              description="Every XBRL fact in SEC filings, one row per fact and filing (point-in-time by filed)")
+        table("insider_trades", glue_columns(lake.INSIDER_SCHEMA), partitioned=False,
+              description="Form 4 non-derivative transactions since 2016 (point-in-time by filing_date)")
+        table("short_interest", glue_columns(lake.SHORT_INTEREST_SCHEMA), partitioned=False,
+              description="FINRA short interest per settlement date (published about a week later)")
+        table("analyst_ratings", glue_columns(lake.ANALYST_SCHEMA), partitioned=True,
+              description="Analyst ratings and price targets as shown on each snapshot date (dt)")
 
         workgroup = athena.CfnWorkGroup(
             self, "Workgroup", name="pm", state="ENABLED", recursive_delete_option=True,

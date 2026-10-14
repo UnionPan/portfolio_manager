@@ -11,6 +11,14 @@ Layout (one bucket):
     macro_daily/<SERIES_ID>.parquet           FRED series with every vintage
     universe/universe.parquet                 the collection list
     dividends/dividends.parquet               cash dividends since 2016, rewritten nightly
+    fundamentals/fundamentals.parquet         every XBRL fact in SEC filings (stocks), one row per
+                                                fact and filing; append-only by filing
+    insider_trades/insider_trades.parquet     Form 4 open-market and other transactions since 2016,
+                                                one row per transaction line; append-only by filing
+    short_interest/short_interest.parquet     FINRA short interest per settlement date since 2017,
+                                                rewritten nightly (revisions keep a history/ copy)
+    analyst_ratings/dt=YYYY-MM-DD/analyst_ratings.parquet
+                                              analyst ratings and price targets as shown that day
 
     history/<table>/replaced=<UTC time>/<table>.parquet
                                               a table rewritten in place (bars_1d, universe,
@@ -18,7 +26,9 @@ Layout (one bucket):
                                                 changed or removed rows it had; never overwritten
     audit/bars_1d/<replaced>.json             what that bars_1d rewrite changed (pm_pipeline.audit)
 
-`dt` is the US/Eastern trading date (for `earnings`, the snapshot date).
+`dt` is the US/Eastern trading date (for `earnings` and `analyst_ratings`, the snapshot date).
+The filing tables are point-in-time by their `filed` / `filing_date` column: a restated number
+arrives as a new filing, and rows already stored are never changed.
 Timestamps are UTC, millisecond precision (what Athena reads natively). Writes
 of a whole partition or file overwrite it, so every job is safe to re-run. Rows only
 ever get added on a normal day, so filtering by date reproduces a past read; history/
@@ -33,6 +43,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 BARS = "bars_1m"
@@ -44,10 +55,18 @@ MACRO = "macro_daily"
 UNIVERSE = "universe"
 DIVIDENDS = "dividends"
 DIVIDENDS_FILE = "dividends/dividends.parquet"
+FUNDAMENTALS = "fundamentals"
+FUNDAMENTALS_FILE = "fundamentals/fundamentals.parquet"
+INSIDER = "insider_trades"
+INSIDER_FILE = "insider_trades/insider_trades.parquet"
+SHORT_INTEREST = "short_interest"
+SHORT_INTEREST_FILE = "short_interest/short_interest.parquet"
+ANALYST = "analyst_ratings"
 QUOTES_DAILY_FILE = "quotes.parquet"
 HISTORY = "history"
 # tables rewritten in place, and the columns that identify a row (the partitioned tables never change)
-HISTORY_TABLES = {DAILY: ("symbol", "date"), UNIVERSE: ("symbol",), DIVIDENDS: ("symbol", "ex_date")}
+HISTORY_TABLES = {DAILY: ("symbol", "date"), UNIVERSE: ("symbol",), DIVIDENDS: ("symbol", "ex_date"),
+                  SHORT_INTEREST: ("symbol", "settlement_date")}
 AUDIT = "audit"
 # columns that change on every write without the data changing
 VOLATILE_COLUMNS = ("ingested_at", "snapshot_date")
@@ -138,9 +157,91 @@ DIVIDENDS_SCHEMA = pa.schema([
     ("ingested_at", TS),
 ])
 
+FUNDAMENTALS_SCHEMA = pa.schema([
+    ("symbol", pa.string()),
+    ("cik", pa.string()),             # SEC company id, 10 digits
+    ("taxonomy", pa.string()),        # us-gaap, ifrs-full, dei, srt
+    ("concept", pa.string()),         # e.g. Revenues, NetIncomeLoss, Assets
+    ("unit", pa.string()),            # USD, shares, USD/shares, pure
+    ("period_start", pa.date32()),    # null for balances (instants)
+    ("period_end", pa.date32()),
+    ("value", pa.float64()),
+    ("fiscal_year", pa.int32()),      # of the filing, as the company reports it
+    ("fiscal_period", pa.string()),   # FY, Q1, Q2, Q3
+    ("form", pa.string()),            # 10-K, 10-Q, 20-F, 10-K/A...
+    ("filed", pa.date32()),           # the day the filing became public
+    ("accession", pa.string()),       # the filing
+    ("frame", pa.string()),           # SEC's calendar frame (e.g. CY2024Q1I) where it assigned one
+    ("ingested_at", TS),
+])
+
+INSIDER_SCHEMA = pa.schema([
+    ("symbol", pa.string()),
+    ("issuer_cik", pa.string()),
+    ("accession", pa.string()),
+    ("line", pa.int32()),             # transaction's position in the filing, from 1
+    ("form", pa.string()),            # 4 or 4/A
+    ("filing_date", pa.date32()),     # the day the filing became public
+    ("owner_cik", pa.string()),       # the first reporting owner
+    ("owner_name", pa.string()),      # every reporting owner, '; '-separated
+    ("owner_relationship", pa.string()),  # e.g. 'Director,Officer'
+    ("officer_title", pa.string()),
+    ("security_title", pa.string()),
+    ("transaction_date", pa.date32()),
+    ("transaction_code", pa.string()),    # P open-market buy, S sale, A award, M exercise, F tax...
+    ("shares", pa.float64()),
+    ("price", pa.float64()),
+    ("acquired_disposed", pa.string()),   # A or D
+    ("shares_after", pa.float64()),
+    ("ownership", pa.string()),           # D direct, I indirect
+    ("aff10b5one", pa.bool_()),           # under a 10b5-1 plan (reported since 2023); null if unknown
+    ("source", pa.string()),              # sec-dataset (quarterly files) or sec-form4 (the filing)
+    ("ingested_at", TS),
+])
+
+SHORT_INTEREST_SCHEMA = pa.schema([
+    ("symbol", pa.string()),
+    ("settlement_date", pa.date32()),     # published about a week later (FINRA schedule)
+    ("short_shares", pa.int64()),
+    ("previous_short_shares", pa.int64()),
+    ("avg_daily_volume", pa.int64()),
+    ("days_to_cover", pa.float64()),
+    ("change_pct", pa.float64()),
+    ("revision_flag", pa.string()),
+    ("split_flag", pa.string()),
+    ("source", pa.string()),
+    ("ingested_at", TS),
+])
+
+ANALYST_SCHEMA = pa.schema([
+    ("symbol", pa.string()),
+    ("snapshot_date", pa.date32()),
+    ("buy", pa.int32()),
+    ("hold", pa.int32()),
+    ("sell", pa.int32()),
+    ("target_high", pa.float64()),
+    ("target_low", pa.float64()),
+    ("target_mean", pa.float64()),
+    ("updated_at", TS),                   # when the provider last updated these numbers
+    ("source", pa.string()),
+    ("ingested_at", TS),
+])
+
 SCHEMAS = {BARS: BARS_SCHEMA, QUOTES: QUOTES_SCHEMA, DAILY: DAILY_SCHEMA,
            EARNINGS: EARNINGS_SCHEMA, MACRO: MACRO_SCHEMA, UNIVERSE: UNIVERSE_SCHEMA,
-           DIVIDENDS: DIVIDENDS_SCHEMA}
+           DIVIDENDS: DIVIDENDS_SCHEMA, FUNDAMENTALS: FUNDAMENTALS_SCHEMA, INSIDER: INSIDER_SCHEMA,
+           SHORT_INTEREST: SHORT_INTEREST_SCHEMA, ANALYST: ANALYST_SCHEMA}
+
+
+def append_new_filings(prev: pa.Table | None, new: pa.Table) -> tuple[pa.Table, int]:
+    """`prev` plus the rows of `new` whose filing (accession) `prev` doesn't have: the filing
+    tables only ever grow, so what was known on a day stays as it was. Returns the table and
+    how many filings were added."""
+    if prev is None:
+        return new, len(pc.unique(new["accession"]))
+    fresh = pc.invert(pc.is_in(new["accession"], value_set=pc.unique(prev["accession"])))
+    added = new.filter(fresh)
+    return pa.concat_tables([prev, added]), len(pc.unique(added["accession"]))
 
 
 def utc_stamp(at: datetime) -> str:

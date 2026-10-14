@@ -13,6 +13,11 @@ EventBridge Scheduler (America/New_York)
   07:00 Tue-Sat        daily_history   official daily bars since 2016 through the previous session
                                        (rewritten); earnings snapshot
   18:00 weekdays       macro           FRED series with every vintage
+  06:30 Tue-Sat        dividends       cash dividends since 2016 (Yahoo)
+  Sat 05:00            fundamentals    every XBRL fact in the stocks' SEC filings (append-only)
+  06:45 Tue-Sat        insider_trades  SEC Form 4 filings of the past week (append-only)
+  07:15 Tue-Sat        short_interest  FINRA short interest, the last 120 days refetched
+  18:15 weekdays       analyst_ratings ratings and price targets, a daily snapshot (Robinhood)
           |
           v
 S3  s3://pm-data-<account>-<region>/          Glue catalog pm_lake (partition projection)
@@ -22,6 +27,11 @@ S3  s3://pm-data-<account>-<region>/          Glue catalog pm_lake (partition pr
       earnings/dt=YYYY-MM-DD/earnings.parquet
       macro_daily/<SERIES>.parquet
       universe/universe.parquet
+      dividends/dividends.parquet
+      fundamentals/fundamentals.parquet
+      insider_trades/insider_trades.parquet
+      short_interest/short_interest.parquet
+      analyst_ratings/dt=YYYY-MM-DD/analyst_ratings.parquet
           |
           v
 Laptop: core/store.py   store.sql(...) -> Athena      store.sync() + store.duck() -> DuckDB
@@ -83,13 +93,40 @@ Series are listed in `pipeline/pm_pipeline/fred.py`.
 
 **`universe`**: the latest copy of `universe.csv`.
 
+### Filings and alt data (for return research)
+
+These four tables feed the return and covariance research, and each is point-in-time: a value only counts from the day it became public.
+The SEC and FINRA sources are free and need no key; SEC requests carry a User-Agent naming `alert_email`, and stay under SEC's 10 requests a second.
+
+**`fundamentals`**: every XBRL fact in the stocks' SEC filings (10-K, 10-Q, 20-F, 6-K and amendments), from SEC's companyfacts API, one row per fact and filing.
+`filed` is the day the filing became public, `accession` the filing, and `period_start`/`period_end` the period the number covers (no start for balances).
+A number repeated in later filings (last year's revenue in this year's 10-K) appears once per filing, and a restatement arrives as a new filing, so "as known on day t" is the first value filed by t.
+The table is append-only by filing: rows already stored are never changed, so it needs no `history/` copies.
+Foreign issuers report under `ifrs-full` (TSM), the rest under `us-gaap`.
+The weekly run fetches every company's whole history (about 0.5 s each), so the first run is the backfill; the table is about 20 MB.
+
+**`insider_trades`**: the non-derivative transactions of Form 4 filings about the stocks (officers, directors and 10% owners): transaction code (`P` open-market buy, `S` sale, `A` award, `M` option exercise, `F` tax withholding...), shares, price, shares owned after, owner and relationship, and since 2023 whether a 10b5-1 plan covered it.
+`filing_date` is the day the filing became public; `line` is the transaction's position in the filing.
+The daily run reads each company's filing list and adds the Form 4s of the past week it doesn't have.
+History comes from SEC's quarterly bulk files: invoke `pm-insider-trades` with `{"quarters": ["2016q1"]}`, one quarter per call (`source = 'sec-dataset'`).
+Append-only by filing, like `fundamentals`.
+
+**`short_interest`**: FINRA's consolidated short interest for the stocks and ETFs, twice a month since December 2017: shares short, average daily volume and days to cover per settlement date.
+A settlement date's figures are published about a week later, so research must lag them; FINRA occasionally revises a figure (`revision_flag`).
+The nightly run refetches the last 120 days and rewrites the table, so a revision keeps the replaced table under `history/`.
+Backfill with `{"start": "2017-01-01"}`.
+
+**`analyst_ratings`**: buy/hold/sell counts and high/low/mean price targets for the stocks, one `dt` partition per weekday.
+The provider only shows today's numbers, so this history starts on the first run; it can't be backfilled.
+
 ## Versions and changes
 
 On a normal day the tables only gain rows, so a past read is the live table filtered by date: no per-day copies are kept.
 The exceptions are what this section is about.
-When a rewrite of `bars_1d`, `universe` or `dividends` changes or removes rows that were already there (a split, a corrected bar, a vanished row), the table it replaced is kept, never overwritten, at `history/<table>/replaced=<UTC time>/<table>.parquet`.
+When a rewrite of `bars_1d`, `universe`, `dividends` or `short_interest` changes or removes rows that were already there (a split, a corrected bar, a vanished row), the table it replaced is kept, never overwritten, at `history/<table>/replaced=<UTC time>/<table>.parquet`.
 Changes to `ingested_at`, `snapshot_date` or row order don't count.
-The append-only tables (`bars_1m`, `quotes`, `earnings`) need nothing extra: a past partition never changes.
+The append-only tables (`bars_1m`, `quotes`, `earnings`, `analyst_ratings`) need nothing extra: a past partition never changes.
+Neither do the filing tables (`fundamentals`, `insider_trades`), which only ever add filings.
 
 Every `bars_1d` rewrite is also compared with the one it replaces (`pm_pipeline/audit.py`):
 

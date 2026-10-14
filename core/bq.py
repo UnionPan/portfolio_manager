@@ -6,6 +6,10 @@
     bq.earnings_events()                 # every known earnings report (symbol, date, am/pm)
     bq.dividends()                       # cash dividends (symbol, ex_date, amount)
     bq.quotes(start="2026-09-28")        # 5-minute bid/ask snapshots (for trading costs)
+    bq.fundamentals(["Revenues"])        # SEC XBRL facts, as filed (one row per fact and filing)
+    bq.insider_trades()                  # Form 4 transactions
+    bq.short_interest()                  # FINRA short interest per settlement date
+    bq.analyst_ratings()                 # daily snapshots of ratings and price targets
 
 pm_lake mirrors the AWS lake daily.
 
@@ -15,7 +19,8 @@ past rows, the table it replaced is kept under history/ (pm_pipeline.lake), quer
 pm_lake.<table>_history. Readers take `as_of`, a UTC time like "2026-10-12T110512Z" (or a
 day): they read the copy that was live then if a later rewrite changed it, else the live
 table; daily_bars also takes `end`, the last date to include. The append-only tables
-(earnings, quotes) are read up to the as_of day's partition. Every returned DataFrame says
+(earnings, quotes, analyst_ratings) are read up to the as_of day's partition, and the filing
+tables (fundamentals, insider_trades) up to the filings public by the as_of day. Every returned DataFrame says
 what it read in `df.attrs["data_versions"]` ({table: DataVersion}); the ML jobs tag their
 runs with it, so a run repeats with --data-as-of <its read time> --data-end <its last date>. Credentials are Application Default Credentials: on
 a laptop, .env points GOOGLE_APPLICATION_CREDENTIALS at the personal-account
@@ -63,13 +68,14 @@ def _client() -> Any:
 
 
 def query(sql: str, params: dict[str, Any] | None = None) -> pd.DataFrame:
-    """Run SQL (names may use {project}) with named @params; returns a DataFrame."""
+    """Run SQL (names may use {project}) with named @params (a list becomes an array); returns a DataFrame."""
     from google.api_core import exceptions as gexc
     from google.auth import exceptions as aexc
     from google.cloud import bigquery
 
     kinds = {bool: "BOOL", int: "INT64", float: "FLOAT64", str: "STRING", dt.date: "DATE"}
-    qparams = [bigquery.ScalarQueryParameter(k, kinds[type(v)], v) for k, v in (params or {}).items()]
+    qparams = [bigquery.ArrayQueryParameter(k, kinds[type(v[0])], v) if isinstance(v, list)
+               else bigquery.ScalarQueryParameter(k, kinds[type(v)], v) for k, v in (params or {}).items()]
     try:
         job = _client().query(sql.format(project=project()),
                               job_config=bigquery.QueryJobConfig(query_parameters=qparams))
@@ -239,3 +245,57 @@ def quotes(*, start: str | dt.date | None = None, as_of: str | dt.date | None = 
         params["start"] = str(pd.Timestamp(start).date())
     df = query(f"SELECT symbol, snapshot_ts, bid, ask FROM `{{project}}.{LAKE}.quotes` WHERE {where}", params)
     return _with_versions(df, DataVersion("quotes", f"dt<={day}", f"gs://{mirror_bucket()}/quotes/", utc_now()))
+
+
+def fundamentals(concepts: list[str] | None = None, *, as_of: str | dt.date | None = None) -> pd.DataFrame:
+    """SEC XBRL facts filed on or before `as_of` (today by default), one row per fact and filing:
+    symbol, taxonomy, concept, unit, period_start (null for balances), period_end, value,
+    fiscal_year, fiscal_period, form, filed, accession. `concepts` limits the read (the table
+    holds every concept the companies ever tagged)."""
+    day = _day(as_of)
+    where, params = "filed <= @day", {"day": pd.Timestamp(day).date()}
+    if concepts:
+        where += " AND concept IN UNNEST(@concepts)"
+        params["concepts"] = list(concepts)
+    df = query("SELECT symbol, taxonomy, concept, unit, period_start, period_end, value, fiscal_year, "
+               f"fiscal_period, form, filed, accession FROM `{{project}}.{LAKE}.fundamentals` WHERE {where}", params)
+    df = _dates(df, "period_start", "period_end", "filed").sort_values(["symbol", "concept", "period_end", "filed"])
+    return _with_versions(df.reset_index(drop=True),
+                          DataVersion("fundamentals", f"filed<={day}", f"gs://{mirror_bucket()}/fundamentals/", utc_now()))
+
+
+def insider_trades(*, as_of: str | dt.date | None = None) -> pd.DataFrame:
+    """Form 4 non-derivative transactions in filings public on or before `as_of` (today by default)."""
+    day = _day(as_of)
+    df = query(f"SELECT * EXCEPT (ingested_at) FROM `{{project}}.{LAKE}.insider_trades` WHERE filing_date <= @day",
+               {"day": pd.Timestamp(day).date()})
+    df = _dates(df, "filing_date", "transaction_date").sort_values(["symbol", "filing_date", "accession", "line"])
+    return _with_versions(df.reset_index(drop=True),
+                          DataVersion("insider_trades", f"filed<={day}", f"gs://{mirror_bucket()}/insider_trades/",
+                                      utc_now()))
+
+
+def short_interest(*, as_of: str | dt.date | None = None) -> pd.DataFrame:
+    """FINRA short interest per symbol and settlement date, as the table stood at `as_of` (revisions
+    keep the replaced table). A settlement date's figures are public about a week after it."""
+    v, params = resolve("short_interest", as_of), {}
+    df = _empty_if_no_files(
+        "SELECT symbol, settlement_date, short_shares, avg_daily_volume, days_to_cover, revision_flag "
+        f"FROM {_source(v, params)}",
+        ["symbol", "settlement_date", "short_shares", "avg_daily_volume", "days_to_cover", "revision_flag"], params)
+    return _with_versions(_dates(df, "settlement_date").sort_values(["symbol", "settlement_date"]).reset_index(drop=True), v)
+
+
+def analyst_ratings(*, start: str | dt.date | None = None, as_of: str | dt.date | None = None) -> pd.DataFrame:
+    """Daily snapshots of analyst ratings and price targets (dt partitions from `start` through `as_of`)."""
+    day = _day(as_of)
+    where, params = "dt <= @day", {"day": day}
+    if start is not None:
+        where += " AND dt >= @start"
+        params["start"] = str(pd.Timestamp(start).date())
+    columns = ["symbol", "snapshot_date", "buy", "hold", "sell", "target_high", "target_low", "target_mean", "updated_at"]
+    df = _empty_if_no_files(f"SELECT {', '.join(columns)} FROM `{{project}}.{LAKE}.analyst_ratings` WHERE {where}",
+                            columns, params)
+    return _with_versions(_dates(df, "snapshot_date").sort_values(["symbol", "snapshot_date"]).reset_index(drop=True),
+                          DataVersion("analyst_ratings", f"dt<={day}", f"gs://{mirror_bucket()}/analyst_ratings/",
+                                      utc_now()))

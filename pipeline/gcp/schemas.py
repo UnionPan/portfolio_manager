@@ -23,9 +23,8 @@ from pm_pipeline import lake  # noqa: E402
 
 OUT = HERE / "schemas"
 
-# Partitioned tables get `dt` from the folder name (hive partitioning), so it
-# is not part of the file schema.
-PARTITIONED = (lake.BARS, lake.QUOTES, lake.EARNINGS)
+# Partitioned tables get `dt` from the folder name (hive partitioning, pipeline/gcp/main.tf),
+# so it is not part of the file schema.
 
 
 def bq_type(t: pa.DataType) -> str:

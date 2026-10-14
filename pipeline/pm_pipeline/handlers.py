@@ -8,6 +8,11 @@
     daily_history  07:00 ET Tue-Sat official daily bars since 2016 (rewritten) through
                                      the previous session, and an earnings snapshot
     macro          18:00 ET         FRED series with all vintages
+    dividends      06:30 ET Tue-Sat cash dividends since 2016 (Yahoo)
+    fundamentals   Sat 05:00 ET     every XBRL fact in the stocks' SEC filings (append-only)
+    insider_trades 06:45 ET Tue-Sat Form 4 transactions filed in the past week (append-only)
+    short_interest 07:15 ET Tue-Sat FINRA short interest, the last 120 days refetched
+    analyst_ratings 18:15 ET Mon-Fri today's analyst ratings and price targets (Robinhood)
 
 Events are optional overrides, handy for backfills and tests:
     end_of_day      {"dates": ["2026-09-24"]} or {"backfill_days": 25}
@@ -15,6 +20,9 @@ Events are optional overrides, handy for backfills and tests:
     token_keeper    {"force_refresh": true}
     daily_history   {"earnings_history": true}   (also runs automatically the first time)
     macro           {"series": ["VIXCLS"]}
+    fundamentals    {"symbols": ["NVDA"]}
+    insider_trades  {"quarters": ["2016q1", ...]} (history from SEC's bulk files) or {"since": "2026-07-01"}
+    short_interest  {"start": "2017-01-01"}
 """
 
 from __future__ import annotations
@@ -23,14 +31,14 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from pm_pipeline import audit, collectors, fred, lake
+from pm_pipeline import audit, collectors, finra, fred, lake, net, sec
 from pm_pipeline import dividends as divs
 from pm_pipeline.market import is_regular_session, now_et, parse_ts, weekdays_back
 from pm_pipeline.robinhood import (
@@ -69,7 +77,8 @@ class Deps:
     clock: Callable[[], datetime]
     refresh_below_s: float
     refresh_fn: Callable = refresh
-    http: Transport = urllib_transport   # plain HTTP (Yahoo dividends)
+    http: Transport = urllib_transport   # plain HTTP (Yahoo, SEC, FINRA)
+    sec_contact: str = ""                # SEC wants a contact in the User-Agent
 
 
 @lru_cache(maxsize=1)
@@ -87,6 +96,7 @@ def _default_deps() -> Deps:
         universe=load_universe(),
         clock=lambda: datetime.now(UTC),
         refresh_below_s=float(os.environ.get("REFRESH_BELOW_DAYS", "2")) * 86400,
+        sec_contact=os.environ["SEC_CONTACT"],
     )
 
 
@@ -423,7 +433,7 @@ def dividends(event: dict | None, context: Any = None) -> dict[str, Any]:
             rows += divs.fetch_dividends(sym, DAILY_FROM, today, now, transport=d.http)
         except Exception as e:  # keep going; decide at the end
             failed[sym] = str(e)[:160]
-        divs._sleep(DIVIDEND_PAUSE_S)
+        net.pause(DIVIDEND_PAUSE_S)
     if len(failed) > MAX_DIVIDEND_FAILURES * len(symbols):
         raise RuntimeError(f"dividends: {len(failed)} of {len(symbols)} symbols failed, kept the "
                            f"previous table; e.g. {dict(list(failed.items())[:3])}")
@@ -467,4 +477,136 @@ def macro(event: dict | None, context: Any = None) -> dict[str, Any]:
     log.info("macro %s", result)
     if failed:
         raise RuntimeError(f"FRED series failed: {failed}")
+    return result
+
+
+# ---------------------------------------------------------------------- #
+# Filings and alt data: fundamentals, insider trades, short interest, analyst ratings
+# ---------------------------------------------------------------------- #
+
+MAX_FILING_FAILURES = 0.1      # above this share of symbols failing, the source is refusing us
+INSIDER_LOOKBACK_DAYS = 7      # filings re-checked each day (catches late days and retries)
+SHORT_INTEREST_FROM = date(2017, 1, 1)
+SHORT_INTEREST_LOOKBACK_DAYS = 120   # refetched nightly: new dates and FINRA's revisions
+
+
+def _stocks(d: Deps, event: dict) -> list[str]:
+    return event.get("symbols") or [i.symbol for i in d.universe if i.asset_class == "stock"]
+
+
+def _read(d: Deps, key: str, schema: pa.Schema) -> pa.Table | None:
+    return lake.conform(d.lake.get(key), schema) if d.lake.exists(key) else None
+
+
+def _check_failures(job: str, failed: dict[str, str], total: int) -> None:
+    if len(failed) > MAX_FILING_FAILURES * total:
+        raise RuntimeError(f"{job}: {len(failed)} of {total} symbols failed, nothing written; "
+                           f"e.g. {dict(list(failed.items())[:3])}")
+
+
+def fundamentals(event: dict | None, context: Any = None) -> dict[str, Any]:
+    """Add every XBRL fact from the stocks' SEC filings that the table doesn't have yet.
+
+    SEC's companyfacts document holds each company's full history, so the first run is the
+    backfill. Rows already stored are never changed (lake.append_new_filings)."""
+    event = event or {}
+    d = deps_factory()
+    now = d.clock()
+    hdrs = sec.headers(d.sec_contact)
+    ciks = sec.ticker_ciks(hdrs, d.http)
+    symbols = [s for s in _stocks(d, event) if s in ciks]
+    tables, failed = [], {}
+    for sym in symbols:
+        try:
+            tables.append(sec.facts_table(sym, ciks[sym], sec.fetch_json(sec.facts_url(ciks[sym]), hdrs, d.http), now))
+        except Exception as e:  # keep going; decide at the end
+            failed[sym] = str(e)[:160]
+    _check_failures("fundamentals", failed, len(symbols))
+    prev = _read(d, lake.FUNDAMENTALS_FILE, lake.FUNDAMENTALS_SCHEMA)
+    table, added = lake.append_new_filings(prev, pa.concat_tables(tables) if tables else
+                                           lake.FUNDAMENTALS_SCHEMA.empty_table())
+    size = d.lake.put(lake.FUNDAMENTALS_FILE, table) if added or prev is None else 0
+    result = {"rows": table.num_rows, "filings_added": added, "bytes": size, "symbols": len(symbols),
+              "not_on_edgar": sorted(set(_stocks(d, event)) - set(ciks)), "failed": failed}
+    log.info("fundamentals %s", result)
+    return result
+
+
+def insider_trades(event: dict | None, context: Any = None) -> dict[str, Any]:
+    """Add Form 4 transactions about the stocks: by default the filings of the past week
+    (one SEC request per company, then one per new filing); with {"quarters": [...]}
+    whole quarters from SEC's bulk insider-transactions files (the history)."""
+    event = event or {}
+    d = deps_factory()
+    now = d.clock()
+    hdrs = sec.headers(d.sec_contact)
+    ciks = sec.ticker_ciks(hdrs, d.http)
+    symbols = [s for s in _stocks(d, event) if s in ciks]
+    prev = _read(d, lake.INSIDER_FILE, lake.INSIDER_SCHEMA)
+    known = set(prev.column("accession").to_pylist()) if prev is not None else set()
+    rows, failed = [], {}
+    if event.get("quarters"):
+        by_cik = {ciks[s]: s for s in symbols}
+        for quarter in event["quarters"]:
+            rows += sec.dataset_rows(sec.fetch(sec.dataset_url(quarter), hdrs, d.http), by_cik, now)
+    else:
+        since = date.fromisoformat(event["since"]) if event.get("since") else (
+            now_et(now).date() - timedelta(days=INSIDER_LOOKBACK_DAYS))
+        for sym in symbols:
+            try:
+                filings = sec.recent_form4s(sec.fetch_json(sec.submissions_url(ciks[sym]), hdrs, d.http), since)
+                for f in filings:
+                    if f.accession not in known:
+                        rows += sec.form4_rows(sec.fetch(f.url, hdrs, d.http), sym, f, now)
+            except Exception as e:  # keep going; decide at the end
+                failed[sym] = str(e)[:160]
+        _check_failures("insider_trades", failed, len(symbols))
+    table, added = lake.append_new_filings(prev, lake.to_table(rows, lake.INSIDER_SCHEMA))
+    size = d.lake.put(lake.INSIDER_FILE, table) if added or prev is None else 0
+    result = {"rows": table.num_rows, "filings_added": added, "bytes": size, "symbols": len(symbols),
+              "not_on_edgar": sorted(set(_stocks(d, event)) - set(ciks)),
+              "quarters": event.get("quarters"), "failed": failed}
+    log.info("insider_trades %s", result)
+    return result
+
+
+def short_interest(event: dict | None, context: Any = None) -> dict[str, Any]:
+    """Refetch FINRA short interest for the stocks and ETFs over the last 120 days (or from
+    {"start": ...}) and rewrite the table; when FINRA revised a stored figure, the replaced
+    table is kept under history/ first."""
+    event = event or {}
+    d = deps_factory()
+    now = d.clock()
+    today = now_et(now).date()
+    start = date.fromisoformat(event["start"]) if event.get("start") else max(
+        SHORT_INTEREST_FROM, today - timedelta(days=SHORT_INTEREST_LOOKBACK_DAYS))
+    symbols = tradable_symbols(d.universe)
+    fresh = lake.to_table(finra.fetch_short_interest(symbols, start, today, now, transport=d.http),
+                          lake.SHORT_INTEREST_SCHEMA)
+    prev = _read(d, lake.SHORT_INTEREST_FILE, lake.SHORT_INTEREST_SCHEMA)
+    table = fresh
+    if prev is not None:  # keep everything before the refetched window
+        older = prev.filter(pc.less(prev["settlement_date"], pa.scalar(start, pa.date32())))
+        table = pa.concat_tables([older, fresh])
+    kept = d.lake.keep_if_changed(lake.SHORT_INTEREST, prev, table, now)
+    size = d.lake.put(lake.SHORT_INTEREST_FILE, table)
+    result = {"rows": table.num_rows, "fetched": fresh.num_rows, "start": start.isoformat(), "bytes": size,
+              "history_kept": kept}
+    log.info("short_interest %s", result)
+    return result
+
+
+def analyst_ratings(event: dict | None, context: Any = None) -> dict[str, Any]:
+    """Today's analyst ratings and price targets for the stocks, as a dated snapshot: the
+    provider only shows the current numbers, so the history is what this job collects."""
+    event = event or {}
+    d = deps_factory()
+    now = d.clock()
+    today = now_et(now).date()
+    client = _client(d)
+    rows = collectors.fetch_analyst_ratings(client, _stocks(d, event), today, now)
+    key = lake.partition_prefix(lake.ANALYST, today) + "analyst_ratings.parquet"
+    size = d.lake.put(key, lake.to_table(rows, lake.ANALYST_SCHEMA))
+    result = {"rows": len(rows), "key": key, "bytes": size, "calls": client.calls}
+    log.info("analyst_ratings %s", result)
     return result

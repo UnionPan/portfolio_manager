@@ -1,0 +1,107 @@
+[
+  {
+    "name": "symbol",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "issuer_cik",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "accession",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "line",
+    "type": "INTEGER",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "form",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "filing_date",
+    "type": "DATE",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "owner_cik",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "owner_name",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "owner_relationship",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "officer_title",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "security_title",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "transaction_date",
+    "type": "DATE",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "transaction_code",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "shares",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "price",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "acquired_disposed",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "shares_after",
+    "type": "FLOAT",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "ownership",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "aff10b5one",
+    "type": "BOOLEAN",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "source",
+    "type": "STRING",
+    "mode": "NULLABLE"
+  },
+  {
+    "name": "ingested_at",
+    "type": "TIMESTAMP",
+    "mode": "NULLABLE"
+  }
+]

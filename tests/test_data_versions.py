@@ -27,6 +27,14 @@ def fake_bq(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
 
     def query(sql: str, params: dict | None = None) -> pd.DataFrame:
         sent.append((sql, dict(params or {})))
+        if ".fundamentals`" in sql:
+            return pd.DataFrame({"symbol": ["AAA"], "taxonomy": ["us-gaap"], "concept": ["Revenues"], "unit": ["USD"],
+                                 "period_start": ["2026-04-01"], "period_end": ["2026-06-30"], "value": [1.0],
+                                 "fiscal_year": [2026], "fiscal_period": ["Q2"], "form": ["10-Q"],
+                                 "filed": ["2026-08-01"], "accession": ["a"]})
+        if ".insider_trades`" in sql:
+            return pd.DataFrame({"symbol": ["AAA"], "accession": ["a"], "line": [1], "filing_date": ["2026-10-13"],
+                                 "transaction_date": ["2026-10-09"], "transaction_code": ["P"]})
         if "ex_date" in sql:
             return pd.DataFrame({"symbol": ["AAA"], "ex_date": ["2026-06-20"], "amount": [0.5]})
         if "history_start FROM" in sql:
@@ -73,3 +81,15 @@ def test_every_run_is_tagged_with_what_it_read(fake_bq, monkeypatch: pytest.Monk
     # the tags are all a re-run needs: the copy live at that time, through the same last bar
     again = bq.daily_bars(as_of=tags["data.read_at"], end=tags["data.end"]).attrs["data_versions"]["bars_1d"]
     assert again.version == "live" and again.last == "2026-10-09"
+
+
+def test_filing_tables_read_what_was_public_by_as_of(fake_bq) -> None:
+    f = bq.fundamentals(["Revenues", "Assets"], as_of="2026-10-11")
+    sql, params = fake_bq[-1]
+    assert "filed <= @day" in sql and "concept IN UNNEST(@concepts)" in sql
+    assert str(params["day"]) == "2026-10-11" and params["concepts"] == ["Revenues", "Assets"]
+    assert f.attrs["data_versions"]["fundamentals"].version == "filed<=2026-10-11"
+    assert f["filed"].dtype == "datetime64[ns]"
+    t = bq.insider_trades(as_of="2026-10-14")
+    sql, params = fake_bq[-1]
+    assert "filing_date <= @day" in sql and t.attrs["data_versions"]["insider_trades"].version == "filed<=2026-10-14"

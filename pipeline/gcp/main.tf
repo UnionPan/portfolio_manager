@@ -12,18 +12,22 @@ locals {
   labels = { project = "portfolio-manager" }
 
   tables = {
-    bars_1m     = { partitioned = true, description = "1-minute bars, regular session, raw prices; dt = US/Eastern trading date" }
-    quotes      = { partitioned = true, description = "Bid/ask/last snapshots every 5 minutes in market hours" }
-    earnings    = { partitioned = true, description = "Earnings dates and EPS as known on each snapshot date (dt)" }
-    bars_1d     = { partitioned = false, description = "Official daily bars since 2016: closing-auction close, consolidated volume, split-adjusted" }
-    macro_daily = { partitioned = false, description = "FRED observations with every vintage (realtime_start/realtime_end)" }
-    universe    = { partitioned = false, description = "The collection universe (latest snapshot)" }
-    dividends   = { partitioned = false, description = "Cash dividends since 2016: ex-date and amount on today's share basis (Yahoo Finance)" }
+    bars_1m         = { partitioned = true, description = "1-minute bars, regular session, raw prices; dt = US/Eastern trading date" }
+    quotes          = { partitioned = true, description = "Bid/ask/last snapshots every 5 minutes in market hours" }
+    earnings        = { partitioned = true, description = "Earnings dates and EPS as known on each snapshot date (dt)" }
+    bars_1d         = { partitioned = false, description = "Official daily bars since 2016: closing-auction close, consolidated volume, split-adjusted" }
+    macro_daily     = { partitioned = false, description = "FRED observations with every vintage (realtime_start/realtime_end)" }
+    universe        = { partitioned = false, description = "The collection universe (latest snapshot)" }
+    dividends       = { partitioned = false, description = "Cash dividends since 2016: ex-date and amount on today's share basis (Yahoo Finance)" }
+    analyst_ratings = { partitioned = true, description = "Analyst ratings and price targets as shown on each snapshot date (dt)" }
+    fundamentals    = { partitioned = false, description = "Every XBRL fact in SEC filings, one row per fact and filing; point-in-time by filed" }
+    insider_trades  = { partitioned = false, description = "SEC Form 4 non-derivative transactions since 2016; point-in-time by filing_date" }
+    short_interest  = { partitioned = false, description = "FINRA short interest per settlement date (published about a week later)" }
   }
 
   # tables rewritten in place: a rewrite that changes past rows keeps the table it replaced under
   # history/<table>/replaced=<UTC time>/ (pm_pipeline.lake.HISTORY_TABLES), queryable as pm_lake.<table>_history
-  versioned = ["bars_1d", "universe", "dividends"]
+  versioned = ["bars_1d", "universe", "dividends", "short_interest"]
 
   start = [for p in split("-", var.sync_start_date) : tonumber(p)]
 }
