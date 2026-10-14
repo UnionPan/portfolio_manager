@@ -164,8 +164,10 @@ def _with_versions(df: pd.DataFrame, *read: DataVersion, last: str | None = None
 
 
 def _dates(df: pd.DataFrame, *cols: str) -> pd.DataFrame:
+    """Dates as datetime64; one outside pandas' range (a filer's typo like year 0025) becomes NaT."""
     for c in cols:
-        df[c] = pd.to_datetime(df[c]).astype("datetime64[ns]")
+        when = pd.to_datetime(df[c], errors="coerce")
+        df[c] = when.where(when.between(pd.Timestamp.min, pd.Timestamp.max)).astype("datetime64[ns]")
     return df
 
 

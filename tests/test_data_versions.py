@@ -93,3 +93,10 @@ def test_filing_tables_read_what_was_public_by_as_of(fake_bq) -> None:
     t = bq.insider_trades(as_of="2026-10-14")
     sql, params = fake_bq[-1]
     assert "filing_date <= @day" in sql and t.attrs["data_versions"]["insider_trades"].version == "filed<=2026-10-14"
+
+
+def test_dates_outside_pandas_range_read_as_missing() -> None:
+    import datetime
+
+    df = bq._dates(pd.DataFrame({"d": [datetime.date(2026, 10, 9), datetime.date(25, 7, 25), None]}), "d")
+    assert df["d"].dtype == "datetime64[ns]" and df["d"].isna().tolist() == [False, True, True]
