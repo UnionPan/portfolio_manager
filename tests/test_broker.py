@@ -396,3 +396,30 @@ def _token(home: Path) -> str:
 
     with (home / ".tokens" / "robinhood.pickle").open("rb") as f:
         return pickle.load(f)["access_token"]
+
+
+def test_live_quote_uses_after_hours_trades_only_outside_the_session() -> None:
+    from datetime import UTC, datetime
+
+    from core.broker import live_quote
+    q = {"last_trade_price": "343.73", "last_extended_hours_trade_price": "342.03",
+         "adjusted_previous_close": "349.52", "previous_close": "349.52", "updated_at": "2026-10-14T23:26:45Z"}
+    after = live_quote(q, datetime(2026, 10, 14, 23, 30, tzinfo=UTC))       # 19:30 New York
+    assert (after.price, after.previous_close, after.session) == (342.03, 349.52, "extended")
+    during = live_quote(q, datetime(2026, 10, 15, 15, 0, tzinfo=UTC))       # 11:00: an old after-hours price is ignored
+    assert (during.price, during.session) == (343.73, "regular")
+    no_extended = live_quote({**q, "last_extended_hours_trade_price": None}, datetime(2026, 10, 14, 23, 30, tzinfo=UTC))
+    assert (no_extended.price, no_extended.session) == (343.73, "regular")
+    assert live_quote({"last_trade_price": "0"}, datetime(2026, 10, 14, 23, 30, tzinfo=UTC)) is None
+
+
+def test_latest_quotes_read_robinhood_quotes(fake_rh: MagicMock) -> None:
+    from datetime import UTC, datetime
+
+    fake_rh.stocks.get_quotes.return_value = [
+        {"symbol": "goog", "last_trade_price": "343.73", "last_extended_hours_trade_price": "342.03",
+         "previous_close": "349.52", "updated_at": "2026-10-14T23:26:45Z"}, None]
+    client = RobinhoodClient()
+    client._logged_in = True
+    got = client.latest_quotes(["GOOG", "ZZZ"], now=datetime(2026, 10, 14, 23, 30, tzinfo=UTC))
+    assert list(got) == ["GOOG"] and got["GOOG"].price == 342.03

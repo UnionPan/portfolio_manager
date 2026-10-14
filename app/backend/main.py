@@ -79,8 +79,8 @@ def create_app(
     positions_path = Path(positions_path)
     memo_dir = Path(memo_dir)
     proposal_dir = Path(proposal_dir)
-    tools = _make_tools(positions_path, proposal_dir)
     sync = positions_sync or PositionsSync(positions_path)
+    tools = _make_tools(positions_path, proposal_dir, live_quotes=sync.live_quotes)
 
     app = FastAPI(title="Portfolio Manager API", version="0.1.0")
     app.add_middleware(

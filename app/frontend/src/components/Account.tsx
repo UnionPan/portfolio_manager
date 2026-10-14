@@ -13,6 +13,16 @@ function when(iso: string): string {
     : `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${time}`;
 }
 
+/** Which prices the account value uses, as the Robinhood app would show them. */
+function pricedLine(h: Holdings): string {
+  if (h.price_source === "extended" && h.priced_at) return `positions + cash · after hours, ${when(h.priced_at)}`;
+  if (h.price_source === "live" && h.priced_at) return `positions + cash · live, ${when(h.priced_at)}`;
+  const day = h.prices_date
+    ? new Date(`${h.prices_date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" })
+    : null;
+  return day ? `positions + cash · at the ${day} close` : "positions + cash";
+}
+
 function syncLine(s: PositionsSync): string {
   if (s.synced_at && !s.edited_since_sync) {
     const next = s.auto && s.next_sync ? `next about ${when(s.next_sync)}` : "automatic sync off";
@@ -71,7 +81,7 @@ export default function Account({
         <div>
           <div className="label">Account value</div>
           <div className="ov-big">{usd(value)}</div>
-          <div className="sub">positions + cash</div>
+          <div className="sub" title={data.price_note ?? undefined}>{pricedLine(data)}</div>
         </div>
         <div>
           <div className="label">Cash</div>

@@ -64,6 +64,12 @@ class PositionsSync:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
+    def live_quotes(self, tickers: list[str]) -> dict[str, Any]:
+        """The latest Robinhood quotes (after hours included) for the dashboard's account value,
+        through the same saved login as the sync; raises when it has expired (the holdings then
+        fall back to the close)."""
+        return self._client_factory().latest_quotes(tickers)
+
     def status(self) -> dict[str, Any]:
         synced = self._synced_at()
         modified = self.path.stat().st_mtime if self.path.exists() else None

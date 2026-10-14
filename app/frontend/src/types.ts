@@ -11,7 +11,10 @@ export interface Holdings {
   sectors?: Record<string, string>;         // FactSet sector, from the universe catalog (pipeline/universe.csv)
   industries?: Record<string, string>;      // FactSet industry, same source
   day_pnl: number | null;
-  prices_date: string | null;               // the session the prices are from
+  prices_date: string | null;               // the last daily close available
+  price_source?: "live" | "extended" | "close";   // latest trade (session / pre- or after hours) or that close
+  priced_at?: string | null;                // the newest live quote's time (UTC); null at the close
+  price_note?: string | null;               // why live prices weren't used
   missing_prices: string[];
 }
 

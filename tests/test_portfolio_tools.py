@@ -94,6 +94,32 @@ def test_load_portfolio(toolbox) -> None:
     assert out["industries"]["NVDA"] == "Semiconductors" and out["industries"]["MSFT"] == "Packaged Software"
 
 
+def test_load_portfolio_prices_the_book_as_robinhood_shows_it(tmp_path: Path, synthetic_market: None) -> None:
+    """After hours: the account value at the latest trades, today's move from Robinhood's previous
+    close, and the risk tools still on daily closes."""
+    from core.broker import LiveQuote
+
+    quotes = {"AAPL": LiveQuote(200.0, 190.0, "extended", "2026-10-14T23:26:45Z"),
+              "MSFT": LiveQuote(400.0, 410.0, "regular", "2026-10-14T20:00:00Z")}   # NVDA: no quote
+    tools = pt._make_tools(Path("ignored.csv"), tmp_path, live_quotes=lambda tickers: quotes)
+    out = tools["load_portfolio"]()
+    nvda_close = float(pt.data.get_prices(["NVDA"])["NVDA"].iloc[-1])
+    assert out["market_value"] == pytest.approx(100 * 200.0 + 50 * 400.0 + 30 * nvda_close + 5000.0, abs=0.01)
+    assert out["day_change"]["AAPL"] == pytest.approx(100 * (200.0 - 190.0))
+    assert out["day_change"]["MSFT"] == pytest.approx(50 * (400.0 - 410.0))
+    assert (out["price_source"], out["priced_at"], out["price_note"]) == ("extended", "2026-10-14T23:26:45Z", None)
+
+
+def test_load_portfolio_falls_back_to_the_close_without_live_quotes(tmp_path: Path, synthetic_market: None) -> None:
+    def expired(tickers):
+        raise RuntimeError("The saved Robinhood login expired")
+
+    out = pt._make_tools(Path("ignored.csv"), tmp_path, live_quotes=expired)["load_portfolio"]()
+    closed = pt._make_tools(Path("ignored.csv"), tmp_path)["load_portfolio"]()
+    assert out["market_value"] == closed["market_value"] and out["price_source"] == "close"
+    assert "login expired" in out["price_note"] and closed["price_note"] is None
+
+
 def test_sectors_fall_back_to_other(tmp_path: Path) -> None:
     (tmp_path / "u.csv").write_text("symbol,name,asset_class,sector,industry,reason,history_start\n"
                                     "AAA,A,stock,Tech,Software,x,\n")

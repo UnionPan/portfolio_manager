@@ -32,9 +32,11 @@ import math
 import os
 from collections import deque
 from collections.abc import Iterable
-from datetime import date
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -85,6 +87,44 @@ def fifo_average_price(fills: Iterable[tuple[float, float]], shares: float) -> f
     if not lots or abs(held - shares) > _SHARES_EPS:
         return float("nan")
     return sum(abs(q) * p for q, p in lots) / abs(held)
+
+
+NEW_YORK = ZoneInfo("America/New_York")
+
+
+def regular_session_open(now: datetime) -> bool:
+    """Weekdays 09:30-16:00 New York time (exchange holidays aside: then the last trade simply
+    stays the previous close)."""
+    local = now.astimezone(NEW_YORK)
+    return local.weekday() < 5 and time(9, 30) <= local.time() < time(16, 0)
+
+
+@dataclass(frozen=True)
+class LiveQuote:
+    """The latest price as the Robinhood app shows it: the regular session's last trade while it
+    is open, otherwise the newest pre- or after-hours trade when there is one."""
+
+    price: float
+    previous_close: float | None    # the reference for today's move, as Robinhood keeps it
+    session: str                    # "regular" or "extended"
+    at: str | None                  # when Robinhood last updated the quote (UTC, ISO 8601)
+
+
+def live_quote(q: dict[str, Any], now: datetime) -> LiveQuote | None:
+    """A robin_stocks quote as a LiveQuote (None without a usable price)."""
+    def num(key: str) -> float | None:
+        try:
+            v = float(q.get(key) or 0)
+        except (TypeError, ValueError):
+            return None
+        return v if v > 0 else None
+
+    extended = None if regular_session_open(now) else num("last_extended_hours_trade_price")
+    price = extended or num("last_trade_price")
+    if price is None:
+        return None
+    return LiveQuote(price, num("adjusted_previous_close") or num("previous_close"),
+                     "extended" if extended else "regular", q.get("updated_at"))
 
 
 class RobinhoodClient:
@@ -231,6 +271,17 @@ class RobinhoodClient:
         """Portfolio-level snapshot: total equity, day P&L per Robinhood."""
         self.login()
         return dict(self._rh.load_portfolio_profile() or {})
+
+    def latest_quotes(self, tickers: list[str], now: datetime | None = None) -> dict[str, LiveQuote]:
+        """Live prices for display (the account value as the Robinhood app shows it), after hours
+        included. Read-only; symbols without a usable quote are left out."""
+        self.login()
+        now = now or datetime.now(UTC)
+        out = {}
+        for q in self._rh.stocks.get_quotes(list(tickers)) or []:
+            if q and (lq := live_quote(q, now)) is not None:
+                out[str(q["symbol"]).upper()] = lq
+        return out
 
     def get_cash(self) -> float:
         """Just the cash balance, as a float in USD. On a margin account with shorts this
