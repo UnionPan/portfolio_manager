@@ -197,11 +197,11 @@ def daily_bars(*, start: str | dt.date | None = None, end: str | dt.date | None 
 
 
 def universe(*, as_of: str | dt.date | None = None) -> pd.DataFrame:
-    """symbol, name, sector, industry (FactSet's), asset_class, history_start: the collection universe.
-    Snapshots from before 2026-10-14 have no industry (None)."""
+    """symbol, name, sector, industry (FactSet's), theme (curated, docs/themes.md), asset_class,
+    history_start: the collection universe. Older snapshots have no industry or theme (None)."""
     v, params = resolve("universe", as_of), {}
     df = query(f"SELECT * FROM {_source(v, params)} ORDER BY symbol", params)
-    df = df.reindex(columns=["symbol", "name", "sector", "industry", "asset_class", "history_start"])
+    df = df.reindex(columns=["symbol", "name", "sector", "industry", "theme", "asset_class", "history_start"])
     df["history_start"] = pd.to_datetime(df["history_start"])
     return _with_versions(df, v)
 

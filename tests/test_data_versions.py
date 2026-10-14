@@ -107,5 +107,5 @@ def test_universe_reads_snapshots_from_before_the_industry_column(fake_bq, monke
         {"symbol": ["AAA"], "name": ["A"], "asset_class": ["stock"], "sector": ["S"], "reason": ["x"],
          "snapshot_date": ["2026-10-01"], "history_start": [None]}))
     u = bq.universe()
-    assert list(u.columns) == ["symbol", "name", "sector", "industry", "asset_class", "history_start"]
-    assert u["industry"].isna().all()
+    assert list(u.columns) == ["symbol", "name", "sector", "industry", "theme", "asset_class", "history_start"]
+    assert u["industry"].isna().all() and u["theme"].isna().all()

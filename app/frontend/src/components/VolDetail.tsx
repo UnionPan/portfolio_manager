@@ -122,7 +122,7 @@ export default function VolDetail({ symbol, overview, row }: {
     <div className="panel vol-detail">
       <h2>
         {symbol}
-        <span className="vol-name"> · {row?.name ?? data?.name ?? ""} · {row?.sector ?? data?.sector ?? ""}</span>
+        <span className="vol-name"> · {row?.name ?? data?.name ?? ""} · {row?.theme || data?.theme || row?.sector || data?.sector || ""}</span>
         {weight != null && (
           <span className={`vol-pos ${weight < 0 ? "short" : ""}`}>
             {weight < 0 ? "short" : "long"} {Math.abs(weight * 100).toFixed(1)}%

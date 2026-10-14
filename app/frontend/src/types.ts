@@ -10,6 +10,7 @@ export interface Holdings {
   day_change: Record<string, number>;       // $ per position since the prior session's close
   sectors?: Record<string, string>;         // FactSet sector, from the universe catalog (pipeline/universe.csv)
   industries?: Record<string, string>;      // FactSet industry, same source
+  themes?: Record<string, string>;          // curated theme (docs/themes.md), what the pie groups by
   day_pnl: number | null;
   prices_date: string | null;               // the last daily close available
   price_source?: "live" | "extended" | "close";   // latest trade (session / pre- or after hours) or that close
@@ -129,6 +130,7 @@ export interface VolRow {
   symbol: string;
   name: string;
   sector: string;
+  theme?: string | null;          // curated (docs/themes.md); the table filters by it
   weight: number | null;          // share of the account, negative for shorts
   forecast: number | null;        // champion, next `horizon` sessions
   ewma: number | null;
@@ -169,6 +171,7 @@ export interface VolTicker {
   symbol: string;
   name: string;
   sector: string;
+  theme?: string | null;
   horizon: number;
   lag: number;
   champion: string | null;

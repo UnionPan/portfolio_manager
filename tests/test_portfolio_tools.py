@@ -92,6 +92,8 @@ def test_load_portfolio(toolbox) -> None:
     assert out["sectors"] == {"AAPL": "Electronic Technology", "MSFT": "Technology Services",
                               "NVDA": "Electronic Technology"}
     assert out["industries"]["NVDA"] == "Semiconductors" and out["industries"]["MSFT"] == "Packaged Software"
+    assert out["themes"] == {"AAPL": "Mega-cap Platforms", "MSFT": "Mega-cap Platforms",
+                             "NVDA": "Compute & Data-center Chips"}
 
 
 def test_load_portfolio_prices_the_book_as_robinhood_shows_it(tmp_path: Path, synthetic_market: None) -> None:
@@ -121,11 +123,12 @@ def test_load_portfolio_falls_back_to_the_close_without_live_quotes(tmp_path: Pa
 
 
 def test_sectors_fall_back_to_other(tmp_path: Path) -> None:
-    (tmp_path / "u.csv").write_text("symbol,name,asset_class,sector,industry,reason,history_start\n"
-                                    "AAA,A,stock,Tech,Software,x,\n")
+    (tmp_path / "u.csv").write_text("symbol,name,asset_class,sector,industry,theme,reason,history_start\n"
+                                    "AAA,A,stock,Tech,Software,Cloud,x,\n")
     assert pt._classify(["AAA", "ZZZ"], tmp_path / "u.csv") == ({"AAA": "Tech", "ZZZ": "Other"},
-                                                                {"AAA": "Software", "ZZZ": "Other"})
-    assert pt._classify(["AAA"], tmp_path / "missing.csv") == ({"AAA": "Other"}, {"AAA": "Other"})
+                                                                {"AAA": "Software", "ZZZ": "Other"},
+                                                                {"AAA": "Cloud", "ZZZ": "Other"})
+    assert pt._classify(["AAA"], tmp_path / "missing.csv") == ({"AAA": "Other"},) * 3
 
 
 def test_risk_summary(toolbox) -> None:

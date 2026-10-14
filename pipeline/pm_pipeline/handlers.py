@@ -322,7 +322,7 @@ def _universe_table(universe: list[Instrument], today: date) -> pa.Table:
     return lake.to_table([{
         "symbol": i.symbol, "name": i.name, "asset_class": i.asset_class,
         "sector": i.sector, "reason": i.reason, "snapshot_date": today, "history_start": i.history_start,
-        "industry": i.industry or None,
+        "industry": i.industry or None, "theme": i.theme or None,
     } for i in universe], lake.UNIVERSE_SCHEMA)
 
 

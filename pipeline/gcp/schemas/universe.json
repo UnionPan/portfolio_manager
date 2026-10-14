@@ -38,5 +38,10 @@
     "name": "industry",
     "type": "STRING",
     "mode": "NULLABLE"
+  },
+  {
+    "name": "theme",
+    "type": "STRING",
+    "mode": "NULLABLE"
   }
 ]

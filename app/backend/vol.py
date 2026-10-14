@@ -225,6 +225,7 @@ def ticker(f: Frames, symbol: str, horizon: int = cv.DEFAULT_HORIZON) -> dict[st
     scores = v.scores.loc[symbol].dropna() if symbol in v.scores.index else pd.Series(dtype=float)
     return {
         "symbol": symbol, "name": meta["name"].iloc[0], "sector": meta["sector"].iloc[0],
+        "theme": meta["theme"].iloc[0] if "theme" in meta and pd.notna(meta["theme"].iloc[0]) else None,
         "horizon": horizon, "lag": cv.LAG, "champion": mon.champion_variant(v.forecasts),
         "qlike": {k: round(float(x), 4) for k, x in scores.items()},
         "points": mon.records(series),

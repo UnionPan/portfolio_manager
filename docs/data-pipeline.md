@@ -94,6 +94,7 @@ Series are listed in `pipeline/pm_pipeline/fred.py`.
 **`universe`**: the latest copy of `universe.csv`.
 Its `sector` and `industry` are FactSet's classification as Robinhood reports it (for example Transportation / Other Transportation for Uber, Electronic Technology / Semiconductors for NVIDIA), never typed by hand: after adding names, run `python scripts/classify_universe.py`.
 Funds are "Miscellaneous / Investment Trusts Or Mutual Funds" and indexes have none, so tell ETFs apart by `asset_class`.
+`theme` is the curated grouping the dashboard shows, one per stock, defined in `docs/themes.md`.
 
 ### Filings and alt data (for return research)
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import sys
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -224,6 +225,12 @@ def test_universe_file_is_valid() -> None:
     assert (u["NVDA"].sector, u["NVDA"].industry) == ("Electronic Technology", "Semiconductors")
     assert all(i.sector and i.industry for i in u.values() if i.asset_class != "index")
     assert u["VIX"].asset_class == "index" and u["VIX"].sector == ""
+    # curated themes (docs/themes.md): one per stock, each with enough names to pool over
+    stocks = [i for i in u.values() if i.asset_class == "stock"]
+    assert all(i.theme for i in stocks) and all(i.theme == "ETFs" for i in u.values() if i.asset_class == "etf")
+    sizes = Counter(i.theme for i in stocks)
+    assert min(sizes.values()) >= 3, {t: n for t, n in sizes.items() if n < 3}
+    assert (u["UBER"].theme, u["MU"].theme) == ("Ride-hailing, Delivery & Travel", "Memory & Storage")
     assert {"holding", "traded", "sector peer", "benchmark", "mag7"} >= {i.reason for i in u.values()}
 
 

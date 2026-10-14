@@ -25,6 +25,9 @@ function pctSigned(x: number | null, digits = 1): string {
   return `${x > 0 ? "+" : "−"}${shown}%`;
 }
 
+/** The curated theme (docs/themes.md), or FactSet's sector for a row without one. */
+const themeOf = (r: VolRow): string => r.theme || r.sector;
+
 function compare(a: VolRow, b: VolRow, key: SortKey): number {
   const x = a[key];
   const y = b[key];
@@ -114,16 +117,16 @@ function Summary({ data, onRefresh, refreshing }: { data: VolOverview; onRefresh
 function UniverseTable({ rows, selected, onSelect }: {
   rows: VolRow[]; selected: string | null; onSelect: (s: string) => void;
 }) {
-  const [sector, setSector] = useState("all");
+  const [theme, setTheme] = useState("all");
   const [query, setQuery] = useState("");
   const [heldOnly, setHeldOnly] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "forecast", desc: true });
 
-  const sectors = useMemo(() => Array.from(new Set(rows.map((r) => r.sector))).sort(), [rows]);
+  const themes = useMemo(() => Array.from(new Set(rows.map(themeOf))).sort(), [rows]);
   const shown = useMemo(() => {
     const q = query.trim().toUpperCase();
     const out = rows.filter((r) =>
-      (sector === "all" || r.sector === sector) &&
+      (theme === "all" || themeOf(r) === theme) &&
       (!heldOnly || r.weight != null) &&
       (!q || r.symbol.includes(q) || r.name.toUpperCase().includes(q)));
     out.sort((a, b) => {
@@ -132,7 +135,7 @@ function UniverseTable({ rows, selected, onSelect }: {
       return sort.desc && !nullLast ? -c : c;
     });
     return out;
-  }, [rows, sector, query, heldOnly, sort]);
+  }, [rows, theme, query, heldOnly, sort]);
 
   const clickHeader = (key: SortKey) =>
     setSort((s) => (s.key === key ? { key, desc: !s.desc } : { key, desc: key !== "symbol" }));
@@ -143,9 +146,9 @@ function UniverseTable({ rows, selected, onSelect }: {
       <div className="vol-filters">
         <input type="text" placeholder="Search ticker or name" value={query}
                onChange={(e) => setQuery(e.target.value)} />
-        <select value={sector} onChange={(e) => setSector(e.target.value)}>
-          <option value="all">All sectors</option>
-          {sectors.map((s) => <option key={s} value={s}>{s}</option>)}
+        <select value={theme} onChange={(e) => setTheme(e.target.value)}>
+          <option value="all">All themes</option>
+          {themes.map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
         <label className="vol-check">
           <input type="checkbox" checked={heldOnly} onChange={(e) => setHeldOnly(e.target.checked)} /> Held
@@ -167,7 +170,7 @@ function UniverseTable({ rows, selected, onSelect }: {
             {shown.map((r) => (
               <tr key={r.symbol} onClick={() => onSelect(r.symbol)}
                   className={`${r.symbol === selected ? "selected" : ""} ${r.weight != null ? "held" : ""}`}>
-                <td title={`${r.name} · ${r.sector}`}>{r.symbol}</td>
+                <td title={`${r.name} · ${themeOf(r)}`}>{r.symbol}</td>
                 <td className={r.weight != null && r.weight < 0 ? "neg" : ""}>
                   {r.weight == null ? "" : `${(r.weight * 100).toFixed(1)}%`}
                 </td>

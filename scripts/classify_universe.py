@@ -3,9 +3,9 @@
     python scripts/classify_universe.py            # rewrite the two columns, print what changed
     python scripts/classify_universe.py --dry-run  # only print what would change
 
-Run it after adding names to the universe. It uses the data pipeline's Robinhood session
-(SSM /pm/robinhood/oauth, kept alive by the token keeper), so it needs `aws login`, not a
-browser login. Read-only on Robinhood's side. Indexes have no classification and stay blank;
+Run it after adding names to the universe, and give each new stock a theme by hand
+(docs/themes.md). It uses the data pipeline's Robinhood session (SSM /pm/robinhood/oauth,
+kept alive by the token keeper), so it needs `aws login`, not a browser login. Read-only on Robinhood's side. Indexes have no classification and stay blank;
 a symbol Robinhood doesn't return keeps its current values and is reported.
 """
 
@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "pipeline"))
 from pm_pipeline import collectors  # noqa: E402
 from pm_pipeline.universe import DEFAULT_PATH  # noqa: E402
 
-COLUMNS = ["symbol", "name", "asset_class", "sector", "industry", "reason", "history_start"]
+COLUMNS = ["symbol", "name", "asset_class", "sector", "industry", "theme", "reason", "history_start"]
 BATCH = 10  # get_equity_fundamentals: max 10 symbols per call
 
 

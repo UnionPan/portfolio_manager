@@ -93,7 +93,7 @@ def universe_table(universe: pd.DataFrame, real: pd.DataFrame, forecasts: pd.Dat
     last_real = real.sort_values("date").groupby("symbol").tail(1).set_index("symbol")
     if "asset_class" in universe:  # indexes (VIX, SPX, ...) are context, not tradable or modeled
         universe = universe[universe["asset_class"] != "index"]
-    out = universe.set_index("symbol")[["name", "sector"]].copy()
+    out = universe.set_index("symbol")[["name", "sector", *(["theme"] if "theme" in universe else [])]].copy()
     out["weight"] = pd.Series(weights or {}, dtype=float)
     for col, variant in (("forecast", champ), ("ewma", BASELINE)):
         latest = _latest(forecasts, variant).set_index("symbol")

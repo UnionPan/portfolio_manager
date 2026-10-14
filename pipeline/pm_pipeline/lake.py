@@ -148,6 +148,7 @@ UNIVERSE_SCHEMA = pa.schema([
     ("snapshot_date", pa.date32()),
     ("history_start", pa.date32()),  # first session as today's company (SPACs); null = all history
     ("industry", pa.string()),       # FactSet's; added 2026-10-14, null in older snapshots
+    ("theme", pa.string()),          # curated (docs/themes.md); added 2026-10-15, null in older snapshots
 ])
 
 DIVIDENDS_SCHEMA = pa.schema([
