@@ -38,8 +38,8 @@ def fake_bq(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
         if "ex_date" in sql:
             return pd.DataFrame({"symbol": ["AAA"], "ex_date": ["2026-06-20"], "amount": [0.5]})
         if "history_start FROM" in sql:
-            return pd.DataFrame({"symbol": ["AAA"], "name": ["A"], "sector": ["S"], "asset_class": ["stock"],
-                                 "history_start": [None]})
+            return pd.DataFrame({"symbol": ["AAA"], "name": ["A"], "sector": ["S"], "industry": ["I"],
+                                 "asset_class": ["stock"], "history_start": [None]})
         return pd.DataFrame({"symbol": ["AAA", "AAA"], "date": ["2026-10-08", "2026-10-09"], "open": [1.0, 1.0],
                              "high": [1.0, 1.0], "low": [1.0, 1.0], "close": [1.0, 1.0], "volume": [1, 1]})
 
@@ -100,3 +100,12 @@ def test_dates_outside_pandas_range_read_as_missing() -> None:
 
     df = bq._dates(pd.DataFrame({"d": [datetime.date(2026, 10, 9), datetime.date(25, 7, 25), None]}), "d")
     assert df["d"].dtype == "datetime64[ns]" and df["d"].isna().tolist() == [False, True, True]
+
+
+def test_universe_reads_snapshots_from_before_the_industry_column(fake_bq, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bq, "query", lambda sql, params=None: pd.DataFrame(
+        {"symbol": ["AAA"], "name": ["A"], "asset_class": ["stock"], "sector": ["S"], "reason": ["x"],
+         "snapshot_date": ["2026-10-01"], "history_start": [None]}))
+    u = bq.universe()
+    assert list(u.columns) == ["symbol", "name", "sector", "industry", "asset_class", "history_start"]
+    assert u["industry"].isna().all()

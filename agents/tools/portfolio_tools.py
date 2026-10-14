@@ -51,13 +51,19 @@ def _round_weights(w: pd.Series, n: int = 4) -> dict[str, float]:
 UNIVERSE_CSV = Path(__file__).resolve().parents[2] / "pipeline" / "universe.csv"
 
 
-def _sectors(tickers: list[str], path: Path = UNIVERSE_CSV) -> dict[str, str]:
-    """Each ticker's sector from the collection universe (pipeline/universe.csv); "Other" if absent."""
+def _classify(tickers: list[str], path: Path = UNIVERSE_CSV) -> tuple[dict[str, str], dict[str, str]]:
+    """Each ticker's sector and industry from the collection universe (pipeline/universe.csv,
+    FactSet's classification); "Other" for a ticker the universe doesn't have."""
     try:
-        catalog = pd.read_csv(path, usecols=["symbol", "sector"]).set_index("symbol")["sector"]
+        catalog = pd.read_csv(path, usecols=["symbol", "sector", "industry"]).set_index("symbol")
     except (OSError, ValueError):
-        catalog = pd.Series(dtype=str)
-    return {t: str(catalog.get(t)) if pd.notna(catalog.get(t)) else "Other" for t in tickers}
+        catalog = pd.DataFrame(columns=["sector", "industry"])
+
+    def column(name: str) -> dict[str, str]:
+        known = catalog[name].dropna()
+        return {t: str(known[t]) if t in known.index and known[t] else "Other" for t in tickers}
+
+    return column("sector"), column("industry")
 
 
 def _start_for(lookback_days: int) -> str:
@@ -184,7 +190,7 @@ def _make_tools(positions_path: Path, proposal_dir: Path,
             "n_positions": len(port.positions),
             "weights": _round_weights(snap["weights_all"]),
             "unrealized_pnl": {k: _round(v, 2) for k, v in pnl.items()},
-            "sectors": _sectors(port.tickers),
+            **dict(zip(("sectors", "industries"), _classify(port.tickers), strict=True)),
             "missing_prices": snap["missing"],
         }
 

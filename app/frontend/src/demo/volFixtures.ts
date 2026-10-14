@@ -4,16 +4,16 @@ import type { VolOverview, VolPoint, VolRow, VolTicker } from "../types";
 
 const UNIVERSE: [string, string, string, number][] = [
   // symbol, name, sector, long-run vol (%)
-  ["AAPL", "Apple Inc.", "Mega-cap Tech", 26],
-  ["MSFT", "Microsoft Corp.", "Mega-cap Tech", 24],
-  ["NVDA", "NVIDIA Corp.", "Semiconductors", 48],
-  ["AMD", "Advanced Micro Devices", "Semiconductors", 52],
-  ["JPM", "JPMorgan Chase & Co.", "Financials & Fintech", 22],
-  ["AMZN", "Amazon.com Inc.", "Mega-cap Tech", 31],
-  ["GOOGL", "Alphabet Inc.", "Mega-cap Tech", 29],
-  ["XOM", "Exxon Mobil Corp.", "Energy", 25],
-  ["TSLA", "Tesla Inc.", "Autos & Mobility", 58],
-  ["SPY", "SPDR S&P 500 ETF", "Benchmark ETF", 15],
+  ["AAPL", "Apple Inc.", "Electronic Technology", 26],
+  ["MSFT", "Microsoft Corp.", "Technology Services", 24],
+  ["NVDA", "NVIDIA Corp.", "Electronic Technology", 48],
+  ["AMD", "Advanced Micro Devices", "Electronic Technology", 52],
+  ["JPM", "JPMorgan Chase & Co.", "Finance", 22],
+  ["AMZN", "Amazon.com Inc.", "Retail Trade", 31],
+  ["GOOGL", "Alphabet Inc.", "Technology Services", 29],
+  ["XOM", "Exxon Mobil Corp.", "Energy Minerals", 25],
+  ["TSLA", "Tesla Inc.", "Consumer Durables", 58],
+  ["SPY", "SPDR S&P 500 ETF", "Miscellaneous", 15],
 ];
 const WEIGHTS: Record<string, number> = {
   AAPL: 0.182, MSFT: 0.164, NVDA: 0.148, JPM: 0.121, AMZN: 0.117, GOOGL: 0.109, XOM: 0.109,

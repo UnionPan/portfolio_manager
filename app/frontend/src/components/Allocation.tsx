@@ -13,6 +13,7 @@ const HATCH = "#f3ecdc";
 interface Name {
   ticker: string;
   sector: string;
+  industry: string | null;     // FactSet industry, shown in the ticker's detail card
   weight: number;              // share of the account, negative for a short
   value: number;               // $
   pnl: number | null;
@@ -45,7 +46,7 @@ function buildSectors(h: Holdings, risk: BookRisk | null): Sector[] {
     const r = risk?.names[ticker];
     const sector = h.sectors?.[ticker] ?? r?.sector ?? "Unclassified";
     const name: Name = {
-      ticker, sector, weight, value: weight * h.market_value,
+      ticker, sector, industry: h.industries?.[ticker] ?? null, weight, value: weight * h.market_value,
       pnl: h.unrealized_pnl[ticker] ?? null, today: h.day_change?.[ticker] ?? null,
       vol: r?.vol_ann ?? null, risk: r?.risk_share ?? null,
     };
@@ -90,7 +91,7 @@ function Detail({ sector, name, nameFill, total }: { sector: Sector | null; name
           {nameFill && <span className="alloc-swatch" style={{ background: nameFill }} />}
           <span className="alloc-ticker">{name.ticker}</span>
           {name.weight < 0 && <span className="ov-short-tag">short</span>}
-          <span className="muted">{name.sector}</span>
+          <span className="muted">{name.industry ?? name.sector}</span>
         </div>
         <dl>
           <div><dt>Share of account</dt><dd className={name.weight < 0 ? "neg" : ""}>{pctText(name.weight)}</dd></div>

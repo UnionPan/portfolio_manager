@@ -1,6 +1,9 @@
 """The collection universe: `pipeline/universe.csv`, versioned in git.
 
-Columns: symbol, name, asset_class (stock | etf | index), sector, reason, history_start.
+Columns: symbol, name, asset_class (stock | etf | index), sector, industry, reason, history_start.
+sector and industry are FactSet's classification as Robinhood reports it (20 sectors, about
+130 industries), filled in by scripts/classify_universe.py, never typed by hand; funds are
+"Miscellaneous / Investment Trusts Or Mutual Funds", indexes have none.
 history_start (YYYY-MM-DD, usually blank) is the first session the symbol traded as the
 company it is today; earlier bars are ignored by the models. It is set for SPACs: before
 the merger the ticker was a cash trust pinned near $10, not the company.
@@ -28,6 +31,7 @@ class Instrument:
     sector: str
     reason: str
     history_start: date | None = None
+    industry: str = ""
 
 
 def load_universe(path: str | Path = DEFAULT_PATH) -> list[Instrument]:
@@ -41,6 +45,7 @@ def load_universe(path: str | Path = DEFAULT_PATH) -> list[Instrument]:
             name=r.get("name", "").strip(),
             asset_class=r["asset_class"].strip().lower(),
             sector=r.get("sector", "").strip(),
+            industry=(r.get("industry") or "").strip(),
             reason=r.get("reason", "").strip(),
             history_start=date.fromisoformat(r["history_start"].strip()) if (r.get("history_start") or "").strip()
             else None,

@@ -33,5 +33,10 @@
     "name": "history_start",
     "type": "DATE",
     "mode": "NULLABLE"
+  },
+  {
+    "name": "industry",
+    "type": "STRING",
+    "mode": "NULLABLE"
   }
 ]

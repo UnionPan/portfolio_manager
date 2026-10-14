@@ -143,10 +143,11 @@ UNIVERSE_SCHEMA = pa.schema([
     ("symbol", pa.string()),
     ("name", pa.string()),
     ("asset_class", pa.string()),
-    ("sector", pa.string()),
+    ("sector", pa.string()),         # FactSet's, as Robinhood reports it
     ("reason", pa.string()),
     ("snapshot_date", pa.date32()),
     ("history_start", pa.date32()),  # first session as today's company (SPACs); null = all history
+    ("industry", pa.string()),       # FactSet's; added 2026-10-14, null in older snapshots
 ])
 
 DIVIDENDS_SCHEMA = pa.schema([

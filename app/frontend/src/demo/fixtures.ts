@@ -11,10 +11,8 @@ import type {
   RiskSummary,
 } from "../types";
 
-const DEMO_SECTORS: Record<string, string> = {
-  AAPL: "Mega-cap Tech", MSFT: "Mega-cap Tech", GOOGL: "Mega-cap Tech", AMZN: "Mega-cap Tech",
-  NVDA: "Semiconductors", JPM: "Financials", XOM: "Energy",
-};
+// FactSet's classification, as the real universe catalog has it
+const DEMO_SECTORS: Record<string, string> = { AAPL: "Electronic Technology", MSFT: "Technology Services", GOOGL: "Technology Services", AMZN: "Retail Trade", NVDA: "Electronic Technology", JPM: "Finance", XOM: "Energy Minerals" };
 const DEMO_VOL: Record<string, number> = { AAPL: 0.27, MSFT: 0.24, NVDA: 0.48, JPM: 0.22, AMZN: 0.31, GOOGL: 0.28, XOM: 0.25 };
 const DEMO_RISK: Record<string, number> = { AAPL: 0.17, MSFT: 0.13, NVDA: 0.29, JPM: 0.09, AMZN: 0.13, GOOGL: 0.11, XOM: 0.08 };
 const DEMO_W: Record<string, number> = { AAPL: 0.182, MSFT: 0.164, NVDA: 0.148, JPM: 0.121, AMZN: 0.117, GOOGL: 0.109, XOM: 0.109 };
@@ -76,8 +74,8 @@ export const demoHoldings: Holdings = {
   },
   day_change: { AAPL: 412.3, MSFT: -96.4, NVDA: 1180.2, JPM: 88.1, AMZN: -310.7, GOOGL: 145.9, XOM: -52.6 },
   day_pnl: 1366.8,
-  sectors: { AAPL: "Mega-cap Tech", MSFT: "Mega-cap Tech", GOOGL: "Mega-cap Tech", AMZN: "Mega-cap Tech",
-             NVDA: "Semiconductors", JPM: "Financials", XOM: "Energy" },
+  sectors: DEMO_SECTORS,
+  industries: { AAPL: "Telecommunications Equipment", MSFT: "Packaged Software", GOOGL: "Internet Software/Services", AMZN: "Internet Retail", NVDA: "Semiconductors", JPM: "Major Banks", XOM: "Integrated Oil" },
   prices_date: "2026-07-02",
   missing_prices: [],
 };

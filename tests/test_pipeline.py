@@ -219,9 +219,11 @@ def test_weekdays_back_and_parse_ts() -> None:
 def test_universe_file_is_valid() -> None:
     u = {i.symbol: i for i in load_universe()}
     assert 150 <= len(u) <= 220
-    assert u["F"].sector == "Autos & Mobility"
-    assert u["LULU"].sector == "Apparel & Footwear"
-    assert u["VIX"].asset_class == "index"
+    # FactSet's classification (scripts/classify_universe.py), never hand-named
+    assert (u["UBER"].sector, u["UBER"].industry) == ("Transportation", "Other Transportation")
+    assert (u["NVDA"].sector, u["NVDA"].industry) == ("Electronic Technology", "Semiconductors")
+    assert all(i.sector and i.industry for i in u.values() if i.asset_class != "index")
+    assert u["VIX"].asset_class == "index" and u["VIX"].sector == ""
     assert {"holding", "traded", "sector peer", "benchmark", "mag7"} >= {i.reason for i in u.values()}
 
 

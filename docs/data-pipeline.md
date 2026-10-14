@@ -43,7 +43,7 @@ Failures and the budget notify one SNS topic whose only subscriber is the email 
 
 | Path | What |
 |---|---|
-| `pipeline/universe.csv` | The collection universe: symbol, name, asset class, sector, and why it is included. |
+| `pipeline/universe.csv` | The collection universe: symbol, name, asset class, FactSet sector and industry (filled by `scripts/classify_universe.py`), and why it is included. |
 | `pipeline/pm_pipeline/` | The Lambda code (Robinhood client, collectors, FRED, lake layout, handlers). Standard library plus pyarrow and boto3. |
 | `pipeline/data_stack.py`, `pipeline/app.py` | The CDK stack. |
 | `scripts/pipeline_setup.py` | Stores the Robinhood session and FRED key in SSM Parameter Store. |
@@ -92,6 +92,8 @@ There is no history to download later: a missed snapshot is gone.
 Series are listed in `pipeline/pm_pipeline/fred.py`.
 
 **`universe`**: the latest copy of `universe.csv`.
+Its `sector` and `industry` are FactSet's classification as Robinhood reports it (for example Transportation / Other Transportation for Uber, Electronic Technology / Semiconductors for NVIDIA), never typed by hand: after adding names, run `python scripts/classify_universe.py`.
+Funds are "Miscellaneous / Investment Trusts Or Mutual Funds" and indexes have none, so tell ETFs apart by `asset_class`.
 
 ### Filings and alt data (for return research)
 

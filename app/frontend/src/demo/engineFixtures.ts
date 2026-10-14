@@ -34,7 +34,7 @@ export const demoEngineOptions: EngineOptions = {
     },
   },
   horizons: [1, 3, 5, 10, 21],
-  sectors: ["Energy", "Financials & Fintech", "Mega-cap Tech", "Semiconductors"],
+  sectors: ["Electronic Technology", "Energy Minerals", "Finance", "Retail Trade", "Technology Services"],
   default: DEFAULT_SPEC,
   data_date: "2026-10-06",
   loaded_at: "2026-10-07T13:05:00+00:00",
@@ -43,13 +43,13 @@ export const demoEngineOptions: EngineOptions = {
 
 const BOOK: [string, string, number, number, number][] = [
   // symbol, sector, current weight, proposed weight, vol (annualized)
-  ["AAPL", "Mega-cap Tech", 0.182, 0.15, 0.26],
-  ["MSFT", "Mega-cap Tech", 0.164, 0.15, 0.24],
-  ["NVDA", "Semiconductors", 0.148, 0.141, 0.48],
-  ["JPM", "Financials & Fintech", 0.121, 0.124, 0.22],
-  ["AMZN", "Mega-cap Tech", 0.117, 0.118, 0.31],
-  ["GOOGL", "Mega-cap Tech", 0.109, 0.112, 0.29],
-  ["XOM", "Energy", 0.109, 0.115, 0.25],
+  ["AAPL", "Electronic Technology", 0.182, 0.15, 0.26],
+  ["MSFT", "Technology Services", 0.164, 0.15, 0.24],
+  ["NVDA", "Electronic Technology", 0.148, 0.141, 0.48],
+  ["JPM", "Finance", 0.121, 0.124, 0.22],
+  ["AMZN", "Retail Trade", 0.117, 0.118, 0.31],
+  ["GOOGL", "Technology Services", 0.109, 0.112, 0.29],
+  ["XOM", "Energy Minerals", 0.109, 0.115, 0.25],
 ];
 
 export function demoEngineDecision(spec: EngineSpec): EngineDecision {
@@ -77,10 +77,11 @@ export function demoEngineDecision(spec: EngineSpec): EngineDecision {
     },
     rows,
     risk_by_sector: [
-      { sector: "Mega-cap Tech", share: 0.52 },
-      { sector: "Semiconductors", share: 0.29 },
-      { sector: "Financials & Fintech", share: 0.1 },
-      { sector: "Energy", share: 0.09 },
+      { sector: "Electronic Technology", share: 0.43 },
+      { sector: "Technology Services", share: 0.27 },
+      { sector: "Retail Trade", share: 0.11 },
+      { sector: "Finance", share: 0.1 },
+      { sector: "Energy Minerals", share: 0.09 },
     ],
     provenance: {
       vol: "har_shrunk fit on data to 2026-09-04 (target window t+2..t+4)",

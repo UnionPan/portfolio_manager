@@ -1,7 +1,7 @@
 """What a portfolio decision is made of (docs/portfolio-engine.md, section 7).
 
     spec = PortfolioSpec(
-        universe=Universe(sectors=("Semiconductors", "Mega-cap Tech")),
+        universe=Universe(sectors=("Electronic Technology", "Technology Services")),
         horizon=3, vol_model="har_shrunk", corr_model="qis", return_model="implied_book",
         gamma=5.0, constraints=LongShort(gross=1.5, net=(0.0, 1.0), max_weight=0.15))
 
