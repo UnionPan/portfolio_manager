@@ -64,7 +64,8 @@ def test_train_registers_a_servable_model(lake: tuple[pd.DataFrame, pd.DataFrame
     daily, universe = lake
     events = pd.DataFrame({"symbol": ["AAA", "CCC"], "report_date": pd.to_datetime(["2021-04-28", "2022-01-26"]),
                            "timing": ["pm", "am"]})
-    result = train.run(daily, universe, horizons=(1, 3), eval_start="2020-06-01", events=events)
+    result = train.run(daily, universe, horizons=(1, 3), eval_start="2020-06-01", events=events,
+                       dataset_source="gs://portfolio-manager-lake-mirror/bars_1d/")
 
     # one parent run, one child per candidate, all scored on the same rows
     assert result.model_version == "1" and result.promoted
@@ -80,6 +81,7 @@ def test_train_registers_a_servable_model(lake: tuple[pd.DataFrame, pd.DataFrame
             "metrics.qlike_by_horizon/h3"} <= set(children.columns)
     assert not any(c.startswith("metrics.qlike_by_sector/h") for c in children.columns)
     parent = tracking.get_run(result.run_id)
+    assert [d.dataset.name for d in parent.inputs.dataset_inputs] == ["bars_1d"]
     assert parent.data.tags["decision"] == "promote" and parent.data.tags["chosen"] == result.chosen
     top = {a.path for a in tracking.list_artifacts(result.run_id)}
     assert {"evaluation.html", "evaluation.csv"} <= top

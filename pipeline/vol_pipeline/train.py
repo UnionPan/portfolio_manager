@@ -194,8 +194,8 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, horizons: tuple[int, ...
         })
         if dataset_source:
             bars = tracking.data_versions().get("bars_1d")
-            name = f"bars_1d@{bars.version}" if bars else "bars_1d"
-            mlflow.log_input(mlflow.data.from_pandas(daily, source=dataset_source, name=name),
+            dataset = f"bars_1d@{bars.version}" if bars else "bars_1d"
+            mlflow.log_input(mlflow.data.from_pandas(daily, source=dataset_source, name=dataset),
                              context="training")
 
         wide, seconds = walk_forward_all(ds, sectors, eval_start)
