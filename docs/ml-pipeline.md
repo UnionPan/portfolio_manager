@@ -56,13 +56,16 @@ An earnings-calendar feature is the obvious next step.
 gcloud run services proxy mlflow --region=us-central1 --project=portfolio-manager-lake --port=5055
 ```
 
-- *Experiments -> vol-forecast:* one row per training job (`train-<last session>`); expand it for the three model runs.
+- *Experiments -> vol-forecast:* one row per training job (`train-<last session>`); expand it for the two HAR runs.
+  EWMA is a moving average with nothing to fit, so it has no run: its scores are the parent's `qlike_ewma...` metrics, next to the chosen model's.
+  The parent's *Datasets* are the tables it read (`bars_1d`, `universe`, `earnings`, each with its data version).
   Select the children and press *Compare* to see QLIKE side by side.
-- *A child run -> Model metrics:* `qlike` is the average over horizons, `qlike_by_horizon/h<H>` each horizon, `qlike_by_year` a chart over years, `qlike_by_sector/...` per sector.
-- *The parent run -> Artifacts:* `evaluation.html` (with a QLIKE table per horizon), `plots/qlike_by_sector.png`, `plots/forecast_vs_realized_h3.png`, `scores.csv`, `coefficients.csv` (a row per symbol and horizon), and the logged model.
+- *A HAR child run -> Model metrics:* `qlike` is the average over horizons, `qlike_by_horizon/h<H>` each horizon, `qlike_by_year` a chart over years, `qlike_by_sector/...` per sector.
+- *The parent run -> Artifacts:* `evaluation.html` (with a QLIKE table per horizon), `plots/qlike_by_sector.png`, `plots/forecast_vs_realized_h3.png`, `scores.csv`, `coefficients.csv` (a row per symbol and horizon), and `backtest/predictions.parquet` (every model's walk-forward forecasts, EWMA's included).
   `code/` holds the exact code of that run (`vol_pipeline/train.py` and friends, `core/volmodels.py`), including uncommitted changes when it ran from the laptop.
   Tags say who ran it (`runner`: laptop or cloud-run, `cloud_run_execution`), from which file (`mlflow.source.name`) and which commit.
-- *Models -> vol-har:* every version with its description and tags (pooling, horizons, QLIKE, data end); the `@champion` badge marks the one served.
+- *The experiment's Models tab:* the logged model `vol-har` of each run, with its files (artifacts), parameters, and its scores linked to the `bars_1d` dataset it was trained on.
+- *Models -> vol-har:* every registered version with its description and tags (pooling, horizons, QLIKE, data end); the `@champion` badge marks the one served.
 
 **Google Cloud console** (project portfolio-manager-lake):
 

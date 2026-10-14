@@ -64,24 +64,28 @@ def test_train_registers_a_servable_model(lake: tuple[pd.DataFrame, pd.DataFrame
     daily, universe = lake
     events = pd.DataFrame({"symbol": ["AAA", "CCC"], "report_date": pd.to_datetime(["2021-04-28", "2022-01-26"]),
                            "timing": ["pm", "am"]})
-    result = train.run(daily, universe, horizons=(1, 3), eval_start="2020-06-01", events=events,
-                       dataset_source="gs://portfolio-manager-lake-mirror/bars_1d/")
+    lake = "gs://portfolio-manager-lake-mirror"
+    sources = {"bars_1d": ("live", f"{lake}/bars_1d/"), "universe": ("live", f"{lake}/universe/"),
+               "earnings": ("dt<=2026-10-14", f"{lake}/earnings/")}
+    result = train.run(daily, universe, horizons=(1, 3), eval_start="2020-06-01", events=events, sources=sources)
 
-    # one parent run, one child per candidate, all scored on the same rows
+    # one parent run, one child per HAR candidate (EWMA is the parent's baseline), all scored on the same rows
     assert result.model_version == "1" and result.promoted
     assert result.winner in {"har_shrunk", "har_sector"}
     assert list(result.assessment.by_horizon.index.get_level_values("horizon").unique()) == [1, 3]
     assert result.scores["n"].nunique() == 1
     children = mlflow.search_runs(experiment_names=[settings.TRAIN_EXPERIMENT],
                                   filter_string=f"tags.mlflow.parentRunId = '{result.run_id}'")
-    assert set(children["tags.mlflow.runName"]) == {c.name for c in train.CANDIDATES}
+    assert set(children["tags.mlflow.runName"]) == {"har_shrunk", "har_sector"}
     assert {"metrics.qlike", "metrics.qlike_by_sector/semis", "metrics.dm/p_vs_ewma",
             "metrics.calibration/slope", "metrics.sizing/breach_rate", "metrics.qlike_slice/stressed",
             "metrics.qlike_slice/earnings", "metrics.qlike_by_horizon/h1",
             "metrics.qlike_by_horizon/h3"} <= set(children.columns)
     assert not any(c.startswith("metrics.qlike_by_sector/h") for c in children.columns)
     parent = tracking.get_run(result.run_id)
-    assert [d.dataset.name for d in parent.inputs.dataset_inputs] == ["bars_1d"]
+    assert {(d.dataset.name, d.tags[0].value) for d in parent.inputs.dataset_inputs} == {
+        ("bars_1d@live", "training"), ("universe@live", "training"), ("earnings@dt<=2026-10-14", "evaluation")}
+    assert {"qlike", "qlike_ewma", "dm_p_vs_ewma", "qlike_by_horizon/h1", "qlike_ewma_by_horizon/h3"} <= set(parent.data.metrics)
     assert parent.data.tags["decision"] == "promote" and parent.data.tags["chosen"] == result.chosen
     top = {a.path for a in tracking.list_artifacts(result.run_id)}
     assert {"evaluation.html", "evaluation.csv"} <= top
@@ -110,6 +114,12 @@ def test_train_registers_a_servable_model(lake: tuple[pd.DataFrame, pd.DataFrame
     mv = tracking.get_model_version_by_alias(name, settings.CHAMPION)
     assert str(mv.version) == "1" and mv.tags["pooling"] in {"shrunk", "sector"}
     assert mv.tags["horizons"] == "1,3" and mv.tags["lag"] == str(settings.LAG)
+    # the model's page: parameters, and metrics linked to the training data
+    logged = mlflow.get_logged_model(mv.source.removeprefix("models:/"))
+    assert logged.name == name and logged.params["pooling"] == mv.tags["pooling"] and logged.params["horizons"] == "[1, 3]"
+    assert logged.params["candidate"] == result.chosen
+    linked = {m.key: m.dataset_name for m in logged.metrics}
+    assert linked["qlike"] == "bars_1d@live" and "qlike_by_horizon/h3" in linked
     signature = mlflow.models.get_model_info(f"models:/{name}/1").signature
     assert signature.inputs.input_names() == ["symbol", "date", "open", "high", "low", "close", "volume"]
     assert [p.name for p in signature.params.params] == ["horizon"]

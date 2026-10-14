@@ -13,15 +13,19 @@ t+2 .. t+1+H, because trades happen at the close of the session after the
 decision.
 
 MLflow experiment "vol-forecast" gets one parent run per training and one child
-run per candidate:
+run per HAR candidate:
 
-    ewma         RiskMetrics EWMA, lambda 0.94: the baseline to beat
     har_shrunk   HAR per stock, shrunk toward its sector
     har_sector   HAR, one regression per sector
 
-All candidates are scored on the same purged walk-forward rows, kept as the run's
-artifact backtest/predictions.parquet (the dashboard shows the champion's, via
-app/backend/serving.py).
+They are judged against EWMA (RiskMetrics, lambda 0.94), a moving average with no
+fitting, so it gets no run of its own: its scores are metrics of the parent run
+(qlike_ewma...). All are scored on the same purged walk-forward rows, kept as the
+run's artifact backtest/predictions.parquet (the dashboard shows the champion's,
+via app/backend/serving.py). The parent run logs its input tables as MLflow
+datasets (bars_1d, universe, earnings, with their data versions); the registered
+model's page (Models tab) carries its parameters, its scores linked to the
+training data, and its files.
 The evaluation (vol_pipeline/assess.py, logged per model and as the run's
 evaluation.html) covers QLIKE overall, per sector, per year, per market regime,
 for young listings and earnings windows; Diebold-Mariano tests against EWMA;
@@ -45,6 +49,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -163,9 +168,12 @@ def _model_metrics(row: pd.Series) -> dict[str, float]:
 
 def run(daily: pd.DataFrame, universe: pd.DataFrame, *, horizons: tuple[int, ...] = settings.HORIZONS,
         lag: int = settings.LAG, eval_start: str = settings.EVAL_START, register: bool = True,
-        dataset_source: str | None = None,
+        sources: dict[str, tuple[str, str]] | None = None,
         events: pd.DataFrame | None = None) -> Result:
-    """Train, evaluate and maybe promote the one model for every holding horizon."""
+    """Train, evaluate and maybe promote the one model for every holding horizon.
+
+    `sources` maps a table (bars_1d, universe, earnings) to (data version, uri): what to log
+    as the run's MLflow datasets."""
     import mlflow
 
     from vol_pipeline import plots
@@ -192,22 +200,19 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, horizons: tuple[int, ...
             "min_obs": vm.MIN_OBS, "shrink_k": vm.SHRINK_K, "dm_alpha": ev.DM_ALPHA,
             "earnings_events": 0 if events is None else len(events),
         })
-        if dataset_source:
-            bars = tracking.data_versions().get("bars_1d")
-            dataset = f"bars_1d@{bars.version}" if bars else "bars_1d"
-            mlflow.log_input(mlflow.data.from_pandas(daily, source=dataset_source, name=dataset),
-                             context="training")
+        training = _log_datasets(sources or {}, {"bars_1d": daily, "universe": universe, "earnings": events})
 
         wide, seconds = walk_forward_all(ds, sectors, eval_start)
         scores = score_all(wide, sectors)
         _log_backtest(wide, parent.info.run_id, lag)
         a = assess.assess(wide, ds, names, lag=lag, events=events)
         for c in CANDIDATES:
+            if c.pooling is None:  # the EWMA baseline: scores on the parent run (below)
+                continue
             s = scores.loc[c.name]
             with mlflow.start_run(run_name=c.name, nested=True, description=c.description):
                 mlflow.set_tags(tracking.context_tags())
-                mlflow.log_params({"model": "har", "pooling": c.pooling} if c.pooling else
-                                  {"model": "ewma", "ewma_lambda": 0.94})
+                mlflow.log_params({"model": "har", "pooling": c.pooling})
                 mlflow.log_metrics({"qlike": s["qlike"], "bias": s["bias"], "n_test": s["n"],
                                     "walk_forward_seconds": seconds[c.name]})
                 mlflow.log_metrics({f"qlike_by_horizon/h{h}": s[f"qlike_h{h}"] for h in horizons})
@@ -237,8 +242,11 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, horizons: tuple[int, ...
         mlflow.set_tags({"winner": winner, "chosen": chosen, "incumbent": incumbent or "none",
                          "decision": "promote" if decision.promote else "hold",
                          "decision_reasons": " | ".join(decision.reasons)[:4900]})
-        mlflow.log_metrics({"qlike_best": best, "qlike_ewma": base, "improvement_vs_ewma": 1 - best / base,
-                            "dm/p_chosen_vs_ewma": float(a.table.loc[chosen, "dm_p_vs_ewma"])})
+        q = a.by_horizon["qlike"]
+        headline = {"qlike": best, "qlike_ewma": base, "improvement_vs_ewma": 1 - best / base,
+                    "dm_p_vs_ewma": float(a.table.loc[chosen, "dm_p_vs_ewma"]),
+                    **{f"qlike_by_horizon/h{h}": float(q.loc[(h, chosen)]) for h in horizons},
+                    **{f"qlike_ewma_by_horizon/h{h}": float(q.loc[(h, BASELINE)]) for h in horizons}}
         mlflow.log_text(scores.to_csv(float_format="%.6g"), "scores.csv")
         mlflow.log_text(a.table.to_csv(float_format="%.6g"), "evaluation.csv")
         mlflow.log_text(assess.report_html(a, decision, {
@@ -261,8 +269,8 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, horizons: tuple[int, ...
         promoted = False
         if register:
             version = _log_and_register(final, pooling, recent, name=name, horizons=horizons, lag=lag,
-                                        chosen=chosen, a=a, decision=decision,
-                                        eval_start=eval_start, data_end=str(data_end))
+                                        chosen=chosen, a=a, decision=decision, eval_start=eval_start,
+                                        data_end=str(data_end), metrics=headline, training=training)
             if decision.promote:
                 mlflow.MlflowClient().set_registered_model_alias(name, settings.CHAMPION, version)
                 promoted = True
@@ -270,6 +278,8 @@ def run(daily: pd.DataFrame, universe: pd.DataFrame, *, horizons: tuple[int, ...
             else:
                 log.warning("version %s not promoted; @%s unchanged", version, settings.CHAMPION)
             mlflow.set_tags({"model_version": version, "promoted": str(promoted).lower()})
+        else:
+            mlflow.log_metrics(headline)
         return Result(parent.info.run_id, scores, winner, chosen, version, promoted, decision.reasons, a)
 
 
@@ -278,6 +288,23 @@ def _recent(daily: pd.DataFrame, sessions: int = 60) -> pd.DataFrame:
     previous close), and what the served model gets as input."""
     days = np.sort(daily["date"].unique())[-sessions:]
     return daily[daily["date"].isin(days)].reset_index(drop=True)
+
+
+def _log_datasets(sources: dict[str, tuple[str, str]], frames: dict[str, pd.DataFrame | None]) -> Any:
+    """Log each table read as an MLflow dataset of the active run, named <table>@<data version>
+    (core.bq versions); returns the bars' dataset, which the model's metrics link to."""
+    import mlflow
+
+    training = None
+    for table, (version, uri) in sources.items():
+        frame = frames.get(table)
+        if frame is None:
+            continue
+        dataset = mlflow.data.from_pandas(frame, source=uri, name=f"{table}@{version}")
+        mlflow.log_input(dataset, context="evaluation" if table == "earnings" else "training")
+        if table == "bars_1d":
+            training = dataset
+    return training
 
 
 def _log_backtest(wide: pd.DataFrame, run_id: str, lag: int) -> None:
@@ -315,7 +342,10 @@ def _log_code() -> None:
 
 def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, name: str,
                       horizons: tuple[int, ...], lag: int, chosen: str,
-                      a: assess.Assessment, decision: assess.Decision, eval_start: str, data_end: str) -> str:
+                      a: assess.Assessment, decision: assess.Decision, eval_start: str, data_end: str,
+                      metrics: dict[str, float], training: Any = None) -> str:
+    """Log the model (files, parameters, and the headline metrics linked to the training data,
+    all on its page in the Models tab), register it as a new version of `name` and describe it."""
     import mlflow
     import pyarrow as pa
     from mlflow.models import infer_signature
@@ -338,7 +368,7 @@ def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, name
         if signature.inputs.input_names() != list(example.columns):  # MLflow falls back to "any" on errors
             raise RuntimeError(f"could not infer the model signature: {signature}")
         info = mlflow.pyfunc.log_model(
-            name="model",
+            name=name,
             python_model=str(here / "vol_model.py"),
             artifacts={"coefs": str(coefs)},
             code_paths=[str(volcore)],
@@ -347,8 +377,12 @@ def _log_and_register(fit: vm.HarFit, pooling: str, daily: pd.DataFrame, *, name
             input_example=example,
             pip_requirements=[f"mlflow-skinny=={mlflow.__version__}", f"numpy=={np.__version__}",
                               f"pandas=={pd.__version__}", f"pyarrow=={pa.__version__}"],
+            # on top of the run's params, which the logged model inherits
+            params={"candidate": chosen, "pooling": pooling, "default_horizon": str(default)},
             registered_model_name=name,
         )
+    # also the run's metrics; linked to the model and to the data it was trained on
+    mlflow.log_metrics(metrics, model_id=info.model_id, dataset=training)
     version = str(info.registered_model_version)
     client = mlflow.MlflowClient()
     client.update_registered_model(
@@ -398,10 +432,10 @@ def main(argv: list[str] | None = None) -> None:
         log.warning("no earnings calendar (%s); skipping earnings slices", exc)
         events = None
     tracking.record_data(daily, universe, *([events] if events is not None else []))
-    bars = tracking.data_versions().get("bars_1d")
-    source = bars.uri if args.source == "bigquery" and bars else None
+    sources = ({t: (v.version, v.uri) for t, v in tracking.data_versions().items()}
+               if args.source == "bigquery" else {})
     result = run(daily, universe, horizons=tuple(int(h) for h in args.horizons.split(",")),
-                 eval_start=args.eval_start, register=not args.no_register, dataset_source=source, events=events)
+                 eval_start=args.eval_start, register=not args.no_register, sources=sources, events=events)
     log.info("run %s: winner %s, chosen %s, version %s, promoted %s",
              result.run_id, result.winner, result.chosen, result.model_version, result.promoted)
 
