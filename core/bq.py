@@ -38,6 +38,11 @@ from typing import Any
 
 import pandas as pd
 
+# gRPC (BigQuery's fast download path) resolves names itself with c-ares, which fails on some
+# networks (e.g. NYU's DNS) where the system resolver works: use the system's. Read when gRPC
+# first starts, so it must be set before the first BigQuery call; an explicit setting wins.
+os.environ.setdefault("GRPC_DNS_RESOLVER", "native")
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROJECT = "portfolio-manager-lake"
 LAKE = "pm_lake"
