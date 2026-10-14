@@ -18,7 +18,7 @@ const UNIVERSE: [string, string, string, number][] = [
 const WEIGHTS: Record<string, number> = {
   AAPL: 0.182, MSFT: 0.164, NVDA: 0.148, JPM: 0.121, AMZN: 0.117, GOOGL: 0.109, XOM: 0.109,
 };
-const MODELS = ["ewma", "har_stock", "har_shrunk", "har_sector"];
+const MODELS = ["ewma", "har_shrunk", "har_sector"];
 const SESSIONS = 520;
 const PUBLISHED = 6;
 
@@ -81,7 +81,7 @@ export function demoVolTicker(symbol: string, horizon = 3): VolTicker {
   const u = UNIVERSE.find((x) => x[0] === symbol) ?? UNIVERSE[0];
   return {
     symbol: u[0], name: u[1], sector: u[2], horizon, lag: 1, champion: "har_shrunk",
-    qlike: { ewma: 0.41, har_stock: 0.37, har_shrunk: 0.35, har_sector: 0.36 },
+    qlike: { ewma: 0.41, har_shrunk: 0.35, har_sector: 0.36 },
     points: series(u[0]),
   };
 }
@@ -110,7 +110,6 @@ export function demoVolOverview(horizon = 3): VolOverview {
       { name: "ewma", is_champion: false, is_baseline: true, qlike_backtest: 0.399 },
       { name: "har_sector", is_champion: false, is_baseline: false, qlike_backtest: 0.3512 },
       { name: "har_shrunk", is_champion: true, is_baseline: false, qlike_backtest: 0.3512 },
-      { name: "har_stock", is_champion: false, is_baseline: false, qlike_backtest: 0.3562 },
     ],
     backtest: { run_id: "demo", start: "2020-01-02", end: "2026-09-28" },
     rows,

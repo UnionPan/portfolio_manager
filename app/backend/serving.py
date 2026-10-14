@@ -1,9 +1,9 @@
 """Model serving for the dashboard: the registered @champion of each model, loaded in this process.
 
     server = ModelServer()
-    served = server.champion("vol-har-h3")       # resolves the alias, loads (cached) the version
+    served = server.champion("vol-har")       # resolves the alias, loads (cached) the version
     served.model.predict(frame)                 # any MLflow pyfunc: HAR today, a network tomorrow
-    server.run_artifact("vol-har-h3", "backtest/predictions.parquet")   # a file of its training run
+    server.run_artifact("vol-har", "backtest/predictions.parquet")   # a file of its training run
 
 Training (pipeline/vol_pipeline, a Cloud Run job) registers versions and moves @champion; this
 serves whatever @champion points to:

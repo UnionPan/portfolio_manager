@@ -104,26 +104,33 @@ def test_serves_the_cached_version_when_mlflow_is_down(registry: str, tmp_path: 
 
 
 def test_served_source_puts_the_champion_next_to_ewma() -> None:
+    seen: list[tuple[int, int]] = []
+
     class Model:
-        def predict(self, daily: pd.DataFrame) -> pd.DataFrame:
+        def predict(self, daily: pd.DataFrame, params: dict | None = None) -> pd.DataFrame:
+            h = params["horizon"]
+            seen.append((h, daily["date"].nunique()))
             last = daily[daily["date"] == daily["date"].max()]
             return pd.DataFrame({"symbol": last["symbol"].unique(), "date": daily["date"].max(),
-                                 "forecast_var": 0.01, "forecast_vol": 0.3})
+                                 "forecast_var": 0.01 * h, "forecast_vol": 0.3, "horizon": h})
 
     class Server:
         def champion(self, name: str) -> Served:
-            if name != "vol-har-h3":
+            if name != "vol-har":
                 raise ServingError(f"{name}: none")
             return Served(name, "7", Model(), {"pooling": "sector"}, "run", "mlflow", 0.0)
 
         def status(self) -> dict:
             return {}
 
-    rng = pd.bdate_range("2026-07-01", periods=60)
+    rng = pd.bdate_range("2026-05-01", periods=90)
     daily = pd.concat([pd.DataFrame({"symbol": s, "date": rng, "open": 100.0, "high": 101.0 + i, "low": 99.0,
                                      "close": 100.5, "volume": 1000}) for i, s in enumerate(["A", "B"])])
     f = vol.ServedSource(Server()).forecasts(daily)
-    assert set(f["horizon"]) == {3} and set(f["variant"]) == {"har_sector", "ewma"}
+    # one model, asked once per horizon, with the last INPUT_SESSIONS sessions only
+    assert seen == [(h, vol.INPUT_SESSIONS) for h in vol.cv.HORIZONS]
+    assert set(f["horizon"]) == set(vol.cv.HORIZONS) and set(f["variant"]) == {"har_sector", "ewma"}
     champ = f[f["variant"] == "har_sector"]
     assert set(champ["model_version"]) == {"7"} and (champ["as_of"] == rng[-1]).all() and (f["lag"] == 1).all()
+    assert champ.groupby("horizon")["forecast_var"].first().to_dict() == {h: 0.01 * h for h in vol.cv.HORIZONS}
     assert vol.mon.champion_variant(f) == "har_sector"            # what the tab shows as the champion

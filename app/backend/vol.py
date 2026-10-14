@@ -4,10 +4,10 @@
     GET  /api/vol/ticker/{symbol}   per-session series for one symbol
     POST /api/vol/refresh           drop the cache; the next call reloads
 
-Daily bars and the universe catalog come from BigQuery (core.bq). Each horizon's
-forecast comes from its registered @champion, served in this process
-(app/backend/serving.py), next to the EWMA baseline; its history is the champion's
-training-run backtest (walk-forward forecasts, every candidate model). Loading takes
+Daily bars and the universe catalog come from BigQuery (core.bq). The forecasts for
+every horizon come from one registered model's @champion, served in this process
+(app/backend/serving.py), next to the EWMA baseline; their history is the champion's
+training-run backtest (walk-forward forecasts, every candidate model and horizon). Loading takes
 a few seconds, so it is cached for CACHE_SECONDS. Everything here is read-only.
 """
 
@@ -30,8 +30,9 @@ from core import volmodels as vm
 from core import volmonitor as mon
 
 CACHE_SECONDS = 30 * 60  # bars and forecasts change once a day; Refresh reloads on demand
-MODEL_NAME = "vol-har-h{horizon}"   # the registered model per horizon (vol_pipeline.settings.model_name)
+MODEL_NAME = "vol-har"   # one registered model for every horizon (vol_pipeline.settings.MODEL_NAME)
 BACKTEST_ARTIFACT = "backtest/predictions.parquet"
+INPUT_SESSIONS = 60      # bars per symbol the model gets: the latest features need about a month
 
 
 def ewma_forecasts(daily: pd.DataFrame, session: pd.Timestamp, horizon: int) -> pd.DataFrame:
@@ -45,8 +46,8 @@ def ewma_forecasts(daily: pd.DataFrame, session: pd.Timestamp, horizon: int) -> 
 
 
 class ServedSource:
-    """What the tab reads: bars and the universe from BigQuery, forecasts and backtests from the
-    served champions. Horizons whose model can't be served are left out (status() says why)."""
+    """What the tab reads: bars and the universe from BigQuery, forecasts and the backtest from the
+    served champion. When it can't be served there are no forecasts (status() says why)."""
 
     def __init__(self, server: ModelServer | None = None, horizons: tuple[int, ...] = cv.HORIZONS) -> None:
         self.server = server or ModelServer()
@@ -61,15 +62,17 @@ class ServedSource:
         return bq.universe()
 
     def forecasts(self, daily: pd.DataFrame) -> pd.DataFrame:
-        """Each horizon's champion forecast at the latest session, next to EWMA's."""
+        """The champion's forecast for each horizon at the latest session, next to EWMA's."""
         session = daily["date"].max()
         parts = []
-        for h in self.horizons:
-            try:
-                served = self.server.champion(MODEL_NAME.format(horizon=h))
-            except ServingError:
-                continue
-            preds = served.model.predict(daily)
+        try:
+            served = self.server.champion(MODEL_NAME)
+        except ServingError:
+            served = None
+        days = pd.Series(daily["date"].unique()).nlargest(INPUT_SESSIONS)
+        recent = daily[daily["date"].isin(days)].reset_index(drop=True)
+        for h in self.horizons if served is not None else ():
+            preds = served.model.predict(recent, params={"horizon": h}).drop(columns="horizon")
             champ = preds[(preds["date"] == session) & preds["forecast_var"].notna()]
             variant = f"har_{served.tags['pooling']}" if "pooling" in served.tags else served.name
             parts += [champ.assign(model_name=served.name, model_version=served.version, variant=variant, horizon=h),
@@ -80,16 +83,11 @@ class ServedSource:
         return out.assign(as_of=pd.to_datetime(out["as_of"]), lag=cv.LAG, created_at=pd.Timestamp.now(tz="UTC"))
 
     def backtest(self) -> pd.DataFrame:
-        """Each served champion's training-run backtest (cached with the model version)."""
-        parts = []
-        for h in self.horizons:
-            try:
-                parts.append(pd.read_parquet(self.server.run_artifact(MODEL_NAME.format(horizon=h), BACKTEST_ARTIFACT)))
-            except ServingError:
-                continue
-        if not parts:
+        """The served champion's training-run backtest, every horizon (cached with the model version)."""
+        try:
+            bt = pd.read_parquet(self.server.run_artifact(MODEL_NAME, BACKTEST_ARTIFACT))
+        except ServingError:
             return pd.DataFrame(columns=["symbol", "date", "model", "forecast_var", "target_var", "horizon", "lag"])
-        bt = pd.concat(parts, ignore_index=True)
         return bt.assign(date=pd.to_datetime(bt["date"]).astype("datetime64[ns]"))
 
     def status(self) -> dict[str, Any]:
@@ -213,7 +211,7 @@ def overview(f: Frames, weights: dict[str, float], horizon: int = cv.DEFAULT_HOR
                      "end": _day(v.backtest["date"].max()) if len(v.backtest) else None},
         "rows": mon.records(table),
         "held_outside_universe": sorted(held - set(f.universe["symbol"])),
-        "serving": f.serving.get(MODEL_NAME.format(horizon=horizon)),
+        "serving": f.serving.get(MODEL_NAME),
     }
 
 

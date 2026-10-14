@@ -108,7 +108,7 @@ class EwmaVol:
 
 @dataclass
 class ChampionVol:
-    """The registered champion of vol-har-h<H>, as served by the dashboard backend
+    """The registered champion of vol-har (every horizon), as served by the dashboard backend
     (app/backend/serving.py), which attaches its forecasts for the latest session to the
     market data (MarketData.forecasts). For any other date, or when the champion can't be
     served, HAR with the champion's pooling (sector-shrunk if unknown) is fit here instead,

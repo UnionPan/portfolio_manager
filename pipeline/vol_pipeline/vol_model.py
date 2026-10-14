@@ -1,4 +1,4 @@
-"""The registered models "vol-har-h<H>" (one per holding horizon) as an MLflow pyfunc (models-from-code).
+"""The registered model "vol-har" (every holding horizon) as an MLflow pyfunc (models-from-code).
 
 MLflow stores this file with each model version, together with a copy of
 core/volmodels.py packaged as `volcore` (code_paths) and the fitted
@@ -7,9 +7,11 @@ after the repo changes. The copy has its own package name so it never
 collides with the `core` package of whatever process loads the model.
 
     model = mlflow.pyfunc.load_model("models:/vol-har@champion")
-    model.predict(daily_bars)   # symbol, date, open, high, low, close, volume
+    model.predict(daily_bars, params={"horizon": 5})   # symbol, date, open, high, low, close, volume
     # -> one row per symbol: date (last session used), var_d, var_w, var_m,
-    #    forecast_var (next `horizon` sessions), forecast_vol (annualized)
+    #    forecast_var (total over the next `horizon` sessions), forecast_vol (annualized), horizon
+    # Any horizon between the shortest and longest trained one; the default is model_config's.
+    # About two months of bars per symbol are enough (the latest features need a month).
 """
 
 from __future__ import annotations
@@ -25,13 +27,14 @@ class VolForecaster(mlflow.pyfunc.PythonModel):
         from volcore import volmodels
 
         self.vm = volmodels
-        self.horizon = int(context.model_config["horizon"])
+        self.default_horizon = int(context.model_config["default_horizon"])
         self.fit = volmodels.HarFit(pd.read_parquet(context.artifacts["coefs"]),
                                     pooling=context.model_config["pooling"])
 
     def predict(self, context: Any, model_input: pd.DataFrame,
                 params: dict[str, Any] | None = None) -> pd.DataFrame:
-        return self.vm.forecast_latest(self.fit, model_input, self.horizon)
+        horizon = int((params or {}).get("horizon", self.default_horizon))
+        return self.vm.forecast_latest(self.fit, model_input, horizon).assign(horizon=horizon)
 
 
 mlflow.models.set_model(VolForecaster())

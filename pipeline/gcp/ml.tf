@@ -1,13 +1,13 @@
-# The training job: vol-har-h<H> models (code: pipeline/vol_pipeline/train.py).
+# The training job: the vol-har model, one for every horizon (code: pipeline/vol_pipeline/train.py).
 #
 #   Cloud Scheduler --(ml-scheduler identity)--> Cloud Run job "vol-train"   Sat 10:00 ET
 #   it runs as ml-pipeline:
 #     read   BigQuery pm_lake (over gs://<project>-mirror)
 #     track  MLflow (Cloud Run "mlflow", Google ID token) + model files in gs://<project>-mlflow
-#     per horizon: register a version of vol-har-h<H>, move @champion if it wins, and keep the
-#     walk-forward backtest with the run (artifact backtest/predictions.parquet)
+#     register a version of vol-har, move @champion if it wins, and keep the
+#     walk-forward backtest of every horizon with the run (artifact backtest/predictions.parquet)
 #
-# Forecasts are not published: the dashboard serves each @champion itself (app/backend/serving.py).
+# Forecasts are not published: the dashboard serves @champion itself (app/backend/serving.py).
 #
 # Build the image before applying (Cloud Build, no local Docker):
 #   gcloud builds submit . --config=pipeline/vol_pipeline/cloudbuild.yaml --region=us-central1 \

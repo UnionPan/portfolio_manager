@@ -2,7 +2,6 @@
 
 const LABELS: Record<string, string> = {
   ewma: "EWMA baseline",
-  har_stock: "HAR · per stock",
   har_shrunk: "HAR · shrunk to sector",
   har_sector: "HAR · per sector",
 };
@@ -13,7 +12,6 @@ export const MODEL_LABEL = (name: string): string => LABELS[name] ?? name;
 export const MODEL_COLOR: Record<string, string> = {
   har_shrunk: "#e6b329",   // amber
   ewma: "#5fa8a2",         // teal
-  har_stock: "#d9603a",    // burnt orange
   har_sector: "#74b35a",   // green
 };
 export const COL_REALIZED = "#efe3c4";   // parchment: what actually happened

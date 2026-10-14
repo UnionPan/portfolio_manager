@@ -1,7 +1,7 @@
 """The vol pipeline end to end against a throwaway MLflow (SQLite), no cloud.
 
-Synthetic daily bars -> train (walk-forward, child runs, registry, alias)
--> forecast (load @champion, write the Parquet the BigQuery table reads).
+Synthetic daily bars -> train one model for every horizon (walk-forward, child runs,
+registry, alias) -> load @champion the way the dashboard serves it.
 """
 
 from __future__ import annotations
@@ -64,20 +64,21 @@ def test_train_registers_a_servable_model(lake: tuple[pd.DataFrame, pd.DataFrame
     daily, universe = lake
     events = pd.DataFrame({"symbol": ["AAA", "CCC"], "report_date": pd.to_datetime(["2021-04-28", "2022-01-26"]),
                            "timing": ["pm", "am"]})
-    result = train.run(daily, universe, horizon=3, eval_start="2020-06-01", events=events)
-    short = train.run(daily, universe, horizon=1, eval_start="2020-06-01")
-    assert short.promoted and short.model_version == "1"      # its own registered model and version line
+    result = train.run(daily, universe, horizons=(1, 3), eval_start="2020-06-01", events=events)
 
     # one parent run, one child per candidate, all scored on the same rows
     assert result.model_version == "1" and result.promoted
-    assert result.winner in {"har_stock", "har_shrunk", "har_sector"}
+    assert result.winner in {"har_shrunk", "har_sector"}
+    assert list(result.assessment.by_horizon.index.get_level_values("horizon").unique()) == [1, 3]
     assert result.scores["n"].nunique() == 1
     children = mlflow.search_runs(experiment_names=[settings.TRAIN_EXPERIMENT],
                                   filter_string=f"tags.mlflow.parentRunId = '{result.run_id}'")
     assert set(children["tags.mlflow.runName"]) == {c.name for c in train.CANDIDATES}
     assert {"metrics.qlike", "metrics.qlike_by_sector/semis", "metrics.dm/p_vs_ewma",
             "metrics.calibration/slope", "metrics.sizing/breach_rate", "metrics.qlike_slice/stressed",
-            "metrics.qlike_slice/earnings"} <= set(children.columns)
+            "metrics.qlike_slice/earnings", "metrics.qlike_by_horizon/h1",
+            "metrics.qlike_by_horizon/h3"} <= set(children.columns)
+    assert not any(c.startswith("metrics.qlike_by_sector/h") for c in children.columns)
     parent = tracking.get_run(result.run_id)
     assert parent.data.tags["decision"] == "promote" and parent.data.tags["chosen"] == result.chosen
     top = {a.path for a in tracking.list_artifacts(result.run_id)}
@@ -85,7 +86,7 @@ def test_train_registers_a_servable_model(lake: tuple[pd.DataFrame, pd.DataFrame
     history = tracking.get_metric_history(children["run_id"].iloc[0], "qlike_by_year")
     assert sorted(m.step for m in history) == list(range(2020, 2023))
     artifacts = {a.path for a in tracking.list_artifacts(result.run_id, "plots")}
-    assert artifacts == {"plots/qlike_by_sector.png", "plots/forecast_vs_realized.png", "plots/calibration.png"}
+    assert artifacts == {"plots/qlike_by_sector.png", "plots/forecast_vs_realized_h3.png", "plots/calibration_h3.png"}
     code = {a.path for a in tracking.list_artifacts(result.run_id, "code/vol_pipeline")}
     assert "code/vol_pipeline/train.py" in code
     assert [a.path for a in tracking.list_artifacts(result.run_id, "code/core")] == [
@@ -96,37 +97,45 @@ def test_train_registers_a_servable_model(lake: tuple[pd.DataFrame, pd.DataFrame
     bt = pq.ParquetFile(mlflow.artifacts.download_artifacts(run_id=result.run_id,
                                                             artifact_path="backtest/predictions.parquet")).read()
     assert bt.schema.remove_metadata() == settings.BACKTEST_SCHEMA
-    assert set(bt.column("horizon").to_pylist()) == {3} and set(bt.column("lag").to_pylist()) == {settings.LAG}
+    assert set(bt.column("horizon").to_pylist()) == {1, 3} and set(bt.column("lag").to_pylist()) == {settings.LAG}
     counts = bt.group_by("model").aggregate([("symbol", "count")]).to_pydict()
     assert set(counts["model"]) == {c.name for c in train.CANDIDATES}
     assert len(set(counts["symbol_count"])) == 1 and counts["symbol_count"][0] == result.scores["n"].iloc[0]
 
-    # the registry: one model per horizon, a version with its scores, and the alias on it
-    name = settings.model_name(3)
+    # the registry: one model for every horizon, a version with its scores, and the alias on it
+    name = settings.MODEL_NAME
+    assert [m.name for m in tracking.search_registered_models()] == [name]
     mv = tracking.get_model_version_by_alias(name, settings.CHAMPION)
-    assert str(mv.version) == "1" and mv.tags["pooling"] in {"stock", "shrunk", "sector"}
-    assert mv.tags["horizon"] == "3" and mv.tags["lag"] == str(settings.LAG)
+    assert str(mv.version) == "1" and mv.tags["pooling"] in {"shrunk", "sector"}
+    assert mv.tags["horizons"] == "1,3" and mv.tags["lag"] == str(settings.LAG)
     signature = mlflow.models.get_model_info(f"models:/{name}/1").signature
     assert signature.inputs.input_names() == ["symbol", "date", "open", "high", "low", "close", "volume"]
+    assert [p.name for p in signature.params.params] == ["horizon"]
 
-    # what serving loads: the champion predicts the latest session for every symbol
+    # what serving loads: the champion predicts the latest session for every symbol, at any horizon
     model = mlflow.pyfunc.load_model(f"models:/{name}@{settings.CHAMPION}")
-    pred = model.predict(daily)
-    assert set(pred["symbol"]) == set(SECTORS) and (pred["date"] == daily["date"].max()).all()
-    assert pred["forecast_vol"].between(0.05, 2.0).all()
+    recent = daily[daily["date"] >= daily["date"].unique()[-60]]
+    by_h = {h: model.predict(recent, params={"horizon": h}).set_index("symbol") for h in (1, 2, 3)}
+    for h, pred in by_h.items():
+        assert set(pred.index) == set(SECTORS) and (pred["date"] == daily["date"].max()).all()
+        assert (pred["horizon"] == h).all() and pred["forecast_vol"].between(0.05, 2.0).all()
+    assert (by_h[1]["forecast_var"] < by_h[2]["forecast_var"]).all()   # 2 sessions: between the trained 1 and 3
+    assert (by_h[2]["forecast_var"] < by_h[3]["forecast_var"]).all()
+    pd.testing.assert_frame_equal(model.predict(recent), by_h[3].reset_index())   # the default horizon
 
 
 def test_failed_sanity_blocks_promotion(lake: tuple[pd.DataFrame, pd.DataFrame],
                                          tracking: mlflow.MlflowClient,
                                          monkeypatch: pytest.MonkeyPatch) -> None:
     daily, universe = lake
-    assert train.run(daily, universe, eval_start="2021-06-01").promoted
+    assert train.run(daily, universe, horizons=(1, 3), eval_start="2021-06-01").promoted
 
-    monkeypatch.setattr(train.ev, "sanity_failures", lambda *a, **k: ["implausible forecast vol for AAA"])
-    second = train.run(daily, universe, eval_start="2021-06-01")
+    monkeypatch.setattr(train.ev, "sanity_failures",
+                        lambda fit, latest, horizon: ["implausible forecast vol for AAA"] if horizon == 3 else [])
+    second = train.run(daily, universe, horizons=(1, 3), eval_start="2021-06-01")
     assert second.model_version == "2" and not second.promoted
-    assert "sanity: implausible forecast vol for AAA" in second.reasons
-    name = settings.model_name(settings.DEFAULT_HORIZON)
+    assert "sanity: H = 3: implausible forecast vol for AAA" in second.reasons
+    name = settings.MODEL_NAME
     assert str(tracking.get_model_version_by_alias(name, settings.CHAMPION).version) == "1"
     assert tracking.get_model_version(name, "2").tags["decision"] == "hold"
 

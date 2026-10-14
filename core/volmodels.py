@@ -6,6 +6,10 @@
     qlike(preds["target"], preds["forecast"])
     forecast_latest(fit_har(ds, sectors), recent_daily_bars)    # next 3 days, per symbol
 
+    panel = har_panel(v, horizons=(1, 3, 5, 10, 21))            # every horizon stacked
+    fit = fit_har(panel, sectors)                               # one model for all of them
+    forecast_latest(fit, recent_daily_bars, horizon=7)          # any horizon in 1..21
+
 Daily variance = Garman-Klass intraday variance from the session's OHLC plus
 the squared overnight return (previous close to open), so the total covers
 the risk of holding across closes. HAR (Corsi 2009) regresses log future
@@ -25,6 +29,15 @@ Three ways to fit HAR:
                                      coefficients by w = n / (n + k)
     fit_har(..., pooling="sector")   one regression per sector
 Stocks with too little history fall back to their sector, then to all stocks.
+
+One model for every holding horizon: har_panel stacks the rows of each
+horizon (a `horizon` column), and fit_har gives every coefficient its own
+value per horizon. That stacked regression separates into one block per
+horizon, so it is solved block by block and equals fitting each horizon on
+its own. Between two trained horizons the coefficients are interpolated in
+log(horizon) (HarFit.at). walk_forward purges each training row by its own
+target window, so a 1-session row trains up to just before the test block
+while a 21-session row stops 21 sessions earlier.
 """
 
 from __future__ import annotations
@@ -117,6 +130,17 @@ def har_features(var: pd.DataFrame, horizon: int = 3, *, week: int = 5,
     return df
 
 
+def har_panel(var: pd.DataFrame, horizons: tuple[int, ...] | list[int], *, week: int = 5,
+              month: int = 22, lag: int = 0) -> pd.DataFrame:
+    """har_features for each horizon, stacked with a `horizon` column: the training
+    data of the single all-horizon model (see the module docstring)."""
+    parts = [har_features(var, h, week=week, month=month, lag=lag).assign(horizon=h)
+             for h in sorted(set(horizons))]
+    panel = pd.concat(parts, ignore_index=True)
+    panel.attrs = {"horizons": sorted(set(horizons)), "lag": lag}
+    return panel
+
+
 def annualized_vol(variance: pd.Series | float, days: int) -> pd.Series | float:
     """Variance over `days` trading days -> annualized volatility."""
     return np.sqrt(variance * TRADING_DAYS / days)
@@ -133,7 +157,7 @@ def forecast_latest(fit: HarFit, daily: pd.DataFrame, horizon: int = 3) -> pd.Da
     ds = har_features(daily_variance(daily), horizon)
     last = ds.dropna(subset=list(FEATURES)).groupby("symbol").tail(1)
     out = last[["symbol", "date", *FEATURES]].reset_index(drop=True)
-    out["forecast_var"] = fit.predict(out).to_numpy()
+    out["forecast_var"] = (fit.at(horizon) if fit.horizons else fit).predict(out).to_numpy()
     out["forecast_vol"] = annualized_vol(out["forecast_var"], horizon)
     return out
 
@@ -162,22 +186,67 @@ def qlike(y: pd.Series | np.ndarray, f: pd.Series | np.ndarray) -> float:
 
 def ewma_forecast(ds: pd.DataFrame, lam: float = 0.94) -> pd.Series:
     """RiskMetrics EWMA: sigma2_t = lam * sigma2_{t-1} + (1 - lam) * var_t,
-    forecast over the horizon = horizon * sigma2_t. Causal (uses data <= t)."""
-    horizon = ds.attrs.get("horizon", 3)
-    s2 = ds.groupby("symbol")["var"].transform(
-        lambda s: s.ewm(alpha=1 - lam, adjust=False).mean())
-    return horizon * s2
+    forecast over the horizon = horizon * sigma2_t. Causal (uses data <= t).
+    On a har_panel each row is scaled by its own horizon."""
+    if "horizon" not in ds.columns:
+        s2 = ds.groupby("symbol")["var"].transform(
+            lambda s: s.ewm(alpha=1 - lam, adjust=False).mean())
+        return ds.attrs.get("horizon", 3) * s2
+    key = ["symbol", "date"]
+    base = ds[[*key, "var"]].drop_duplicates(key).sort_values(key)
+    s2 = base.groupby("symbol")["var"].transform(lambda s: s.ewm(alpha=1 - lam, adjust=False).mean())
+    s2.index = pd.MultiIndex.from_frame(base[key])
+    return pd.Series(ds["horizon"].to_numpy() * s2.reindex(pd.MultiIndex.from_frame(ds[key])).to_numpy(),
+                     index=ds.index)
+
+
+COEFS = ("b0", "b_d", "b_w", "b_m", "smear")
 
 
 @dataclass(frozen=True)
 class HarFit:
     """Coefficients per symbol: log(target) ~ b0 + b_d log var_d + b_w log var_w
-    + b_m log var_m, times a smearing factor that undoes the log's bias."""
+    + b_m log var_m, times a smearing factor that undoes the log's bias.
+    Fit on a har_panel, `coefs` has a row per symbol and horizon."""
 
-    coefs: pd.DataFrame  # symbol, b0, b_d, b_w, b_m, smear, n_obs, method
+    coefs: pd.DataFrame  # symbol, [horizon,] b0, b_d, b_w, b_m, smear, n_obs, method
     pooling: str
 
+    @property
+    def horizons(self) -> list[int]:
+        """The trained horizons (empty for a single-horizon fit)."""
+        return sorted(int(h) for h in self.coefs["horizon"].unique()) if "horizon" in self.coefs else []
+
+    def at(self, horizon: int) -> HarFit:
+        """The single-horizon model for `horizon`: a trained one as is, one in between
+        interpolated linearly in log(horizon) from its two neighbours."""
+        trained = self.horizons
+        if not trained:
+            raise ValueError("a single-horizon fit has no other horizons")
+        if not trained[0] <= horizon <= trained[-1]:
+            raise ValueError(f"horizon {horizon} is outside the trained range {trained[0]}..{trained[-1]}")
+        c = self.coefs
+        if horizon in trained:
+            return HarFit(c[c["horizon"] == horizon].drop(columns="horizon").reset_index(drop=True), self.pooling)
+        lo = max(h for h in trained if h < horizon)
+        hi = min(h for h in trained if h > horizon)
+        w = (np.log(horizon) - np.log(lo)) / (np.log(hi) - np.log(lo))
+        both = c[c["horizon"] == lo].merge(c[c["horizon"] == hi], on="symbol", suffixes=("_lo", "_hi"))
+        out = pd.DataFrame({"symbol": both["symbol"]})
+        for k in COEFS:
+            out[k] = (1 - w) * both[f"{k}_lo"] + w * both[f"{k}_hi"]
+        out["n_obs"] = np.minimum(both["n_obs_lo"], both["n_obs_hi"])
+        out["method"] = both["method_lo"] + f" (interpolated {lo}..{hi})"
+        return HarFit(out, self.pooling)
+
     def predict(self, ds: pd.DataFrame) -> pd.Series:
+        if self.horizons:
+            if "horizon" not in ds.columns:
+                return self.at(int(ds.attrs.get("horizon", 3))).predict(ds)
+            out = pd.Series(np.nan, index=ds.index)
+            for h, rows in ds.groupby("horizon"):
+                out.loc[rows.index] = self.at(int(h)).predict(rows).to_numpy()
+            return out
         m = ds[["symbol", *FEATURES]].merge(self.coefs, on="symbol", how="left")
         x = np.log(np.maximum(m[list(FEATURES)].to_numpy(dtype=float), VAR_FLOOR))
         b = m[["b_d", "b_w", "b_m"]].to_numpy(dtype=float)
@@ -206,9 +275,16 @@ def fit_har(train: pd.DataFrame, sectors: dict[str, str] | None = None, *,
             pooling: str = "shrunk", min_obs: int = MIN_OBS,
             shrink_k: float = SHRINK_K) -> HarFit:
     """Fit HAR on complete training rows. `sectors` maps symbol -> sector
-    (needed for 'shrunk' and 'sector'; missing symbols share one group)."""
+    (needed for 'shrunk' and 'sector'; missing symbols share one group).
+    On a har_panel every horizon gets its own coefficients (module docstring)."""
     if pooling not in ("stock", "shrunk", "sector"):
         raise ValueError("pooling must be 'stock', 'shrunk' or 'sector'")
+    if "horizon" in train.columns:
+        blocks = [fit_har(rows.drop(columns="horizon"), sectors, pooling=pooling, min_obs=min_obs,
+                          shrink_k=shrink_k).coefs.assign(horizon=int(h))
+                  for h, rows in train.groupby("horizon")]
+        coefs = pd.concat(blocks, ignore_index=True)
+        return HarFit(coefs[["symbol", "horizon", *[c for c in coefs if c not in ("symbol", "horizon")]]], pooling)
     df = train.dropna(subset=[*FEATURES, "target"])
     if df.empty:
         raise ValueError("no complete training rows")
@@ -250,16 +326,22 @@ def walk_forward(ds: pd.DataFrame, fit: Callable[[pd.DataFrame], HarFit] | None,
     """Out-of-sample forecasts, refitting every `step` trading days.
 
     Each test block starts at session T; the model is fit only on rows whose
-    target window ends before T (date <= T - horizon - lag - 1 sessions), so
-    no training label overlaps the test period. `fit=None` evaluates EWMA, which
-    needs no fitting. Returns symbol, date, target, forecast for test rows.
+    own target window ends before T (date <= T - horizon - lag - 1 sessions,
+    with each row's horizon on a har_panel), so no training label overlaps the
+    test period. `fit=None` evaluates EWMA, which needs no fitting. Returns
+    symbol, date, [horizon,] target, forecast for test rows.
     """
+    stacked = "horizon" in ds.columns
     horizon = horizon or ds.attrs.get("horizon", 3)
     lag = ds.attrs.get("lag", 0) if lag is None else lag
     dates = np.sort(ds["date"].unique())
     start_i = int(np.searchsorted(dates, np.datetime64(pd.Timestamp(start))))
     complete = ds.dropna(subset=[*FEATURES, "target"])
+    # the session index of each row's last target day
+    label_end = np.searchsorted(dates, complete["date"].to_numpy()) + lag + (
+        complete["horizon"].to_numpy() if stacked else horizon)
     ewma = ewma_forecast(ds) if fit is None else None
+    cols = ["symbol", "date", *(["horizon"] if stacked else []), "target"]
     out = []
     for i in range(start_i, len(dates), step):
         block = dates[i:i + step]
@@ -269,13 +351,10 @@ def walk_forward(ds: pd.DataFrame, fit: Callable[[pd.DataFrame], HarFit] | None,
         if fit is None:
             f = ewma.loc[test.index]
         else:
-            cutoff = dates[i - horizon - lag - 1]
-            model = fit(complete[complete["date"] <= cutoff])
+            model = fit(complete[label_end < i])
             f = model.predict(test)
-        out.append(pd.DataFrame({"symbol": test["symbol"], "date": test["date"],
-                                 "target": test["target"], "forecast": f.to_numpy()}))
-    return pd.concat(out, ignore_index=True) if out else pd.DataFrame(
-        columns=["symbol", "date", "target", "forecast"])
+        out.append(test[cols].assign(forecast=f.to_numpy()))
+    return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=[*cols, "forecast"])
 
 
 def score(preds: pd.DataFrame, sectors: dict[str, str] | None = None) -> dict[str, float]:

@@ -9,17 +9,17 @@ AWS lake (S3) --daily 12:30 UTC--> gs://portfolio-manager-lake-mirror --> BigQue
                                                                               |
   Cloud Scheduler                                                             |
     Sat 10:00 ET  --> Cloud Run job vol-train ----------- reads --------------+
-                        per horizon H: walk-forward EWMA vs HAR, log to MLflow,
-                        register vol-har-h<H> vN, move its @champion if it beats EWMA,
+                        every horizon stacked: walk-forward EWMA vs HAR, log to MLflow,
+                        register vol-har vN, move its @champion if it beats EWMA,
                         keep the walk-forward forecasts with the run (backtest/predictions.parquet)
 
   MLflow (Cloud Run "mlflow" + Neon Postgres + gs://portfolio-manager-lake-mlflow)
-    experiment vol-forecast        one run per training job and horizon, a child run per model
-    model registry vol-har-h<H>    every trained version per horizon; alias champion = the one in use
+    experiment vol-forecast        one run per training job, a child run per model
+    model registry vol-har         one model for every horizon; alias champion = the version in use
 
-  Dashboard (app/backend/serving.py): loads each @champion, caches its files per version in
-    data/cache/models/, predicts on request; the Volatility tab shows today's forecasts and the
-    champion's training backtest, the engine uses them as its "champion" volatility model
+  Dashboard (app/backend/serving.py): loads @champion, caches its files per version in
+    data/cache/models/, predicts each horizon on request; the Volatility tab shows today's forecasts
+    and the champion's training backtest, the engine uses them as its "champion" volatility model
 ```
 
 Code: `core/volmodels.py` (the math, usable from notebooks), `pipeline/vol_pipeline/` (the training job), `app/backend/serving.py` (serving) and `core/bq.py` (BigQuery reads).
@@ -28,15 +28,19 @@ Infrastructure: `pipeline/gcp/ml.tf` (the job, its schedule, service accounts, t
 ## The model
 
 - **Target:** total variance over the holding window, sessions t+2 .. t+1+H for H in 1, 3, 5, 10 and 21 (decide after the close of t, trade at the close of t+1; `portfolio-engine.md`).
-  Each horizon is trained, registered (`vol-har-h<H>`), promoted and scored on its own.
+- **One model for every horizon:** the rows of all five horizons are stacked (`har_panel`), and the registered model `vol-har` takes the horizon when it predicts (`params={"horizon": H}`).
+  Every coefficient has its own value per horizon, which makes the stacked regression exactly the five per-horizon regressions (a test checks this to floating-point precision).
+  Between two trained horizons, say H = 7, the coefficients are interpolated in log(H).
+  Inputs shared by all horizons (sector, macro, earnings) can now be added as single terms estimated from every horizon's rows.
 - **Daily variance:** Garman-Klass from the day's open, high, low and close, plus the squared overnight return.
 - **Unknown days:** a day's variance is NaN when it cannot be measured, and every window touching it is NaN too.
   That covers zero-volume bars (halts, e.g. NBIS suspended Feb 2022 to Oct 2024), a break of more than a week, bad prints (a high or low more than e times beyond the open-close range, e.g. VRT's $3.7M high on 2020-08-24) and IPO days whose open is the offer price.
 - **History start:** bars before a symbol's `history_start` in `pipeline/universe.csv` are dropped (SPAC shells before their merger, e.g. LCID before 2021-07-26).
-- **Candidates:** EWMA (RiskMetrics, lambda 0.94) as the baseline; HAR (log variance on today, the past week and the past month) fit per stock, per stock shrunk toward its sector, or per sector.
-- **Evaluation:** purged walk-forward from 2020-01-02, refitting every 21 sessions on rows whose target window ends before the test block starts.
+- **Candidates:** EWMA (RiskMetrics, lambda 0.94) as the baseline; HAR (log variance on today, the past week and the past month) fit per stock shrunk toward its sector, or per sector.
+- **Evaluation:** purged walk-forward from 2020-01-02, refitting every 21 sessions.
+  Each training row is purged by its own target window: a 1-session row trains up to two sessions before the test block, a 21-session row up to 22 before, so stacking costs no horizon any training data.
   All candidates are scored with QLIKE on exactly the same rows.
-- **Promotion:** see Evaluation below: the champion's configuration is kept unless a challenger is significantly better, and a new version becomes `champion` only if it beats EWMA significantly and passes sanity checks.
+- **Promotion:** see Evaluation below: the champion's configuration is kept unless a challenger is significantly better, and a new version becomes `champion` only if it beats EWMA significantly over all horizons, is not significantly worse than EWMA at any one horizon, and passes sanity checks.
   Every version stays in the registry with its scores and the decision's reasons, so rolling back is moving the alias.
 
 First run (data to 2026-10-02, 178 symbols, H = 3): HAR shrunk QLIKE 0.351 vs EWMA 0.399, 12% better.
@@ -52,13 +56,13 @@ An earnings-calendar feature is the obvious next step.
 gcloud run services proxy mlflow --region=us-central1 --project=portfolio-manager-lake --port=5055
 ```
 
-- *Experiments -> vol-forecast:* one row per training job (`train-<last session>`); expand it for the four model runs.
+- *Experiments -> vol-forecast:* one row per training job (`train-<last session>`); expand it for the three model runs.
   Select the children and press *Compare* to see QLIKE side by side.
-- *A child run -> Model metrics:* `qlike_by_year` is a chart over years; `qlike_by_sector/...` are per sector.
-- *The parent run -> Artifacts:* `plots/qlike_by_sector.png`, `plots/forecast_vs_realized.png`, `scores.csv`, `coefficients.csv`, and the logged model.
+- *A child run -> Model metrics:* `qlike` is the average over horizons, `qlike_by_horizon/h<H>` each horizon, `qlike_by_year` a chart over years, `qlike_by_sector/...` per sector.
+- *The parent run -> Artifacts:* `evaluation.html` (with a QLIKE table per horizon), `plots/qlike_by_sector.png`, `plots/forecast_vs_realized_h3.png`, `scores.csv`, `coefficients.csv` (a row per symbol and horizon), and the logged model.
   `code/` holds the exact code of that run (`vol_pipeline/train.py` and friends, `core/volmodels.py`), including uncommitted changes when it ran from the laptop.
   Tags say who ran it (`runner`: laptop or cloud-run, `cloud_run_execution`), from which file (`mlflow.source.name`) and which commit.
-- *Models -> vol-har-h<H>:* every version with its description and tags (pooling, QLIKE, data end); the `@champion` badge marks the one served.
+- *Models -> vol-har:* every version with its description and tags (pooling, horizons, QLIKE, data end); the `@champion` badge marks the one served.
 
 **Google Cloud console** (project portfolio-manager-lake):
 
@@ -88,18 +92,19 @@ A failed execution (after its one retry) emails yp1170@nyu.edu, the same single 
 
 | Question | Measure |
 |---|---|
-| How wrong? | QLIKE overall, per sector, per year |
-| Better than EWMA, or luck? | Diebold-Mariano test: losses averaged across symbols per session, Newey-West errors with at least 2 lags because consecutive 3-session targets overlap; one-sided p-value |
+| How wrong? | QLIKE per horizon and averaged over horizons, per sector, per year |
+| Better than EWMA, or luck? | Diebold-Mariano test: losses averaged across symbols (and, for the overall test, horizons) per session, Newey-West errors with at least H - 1 lags because consecutive H-session targets overlap; one-sided p-value |
 | Calibrated? | Mincer-Zarnowitz regression of log realized on log forecast (slope 1 is ideal); mean realized/forecast ratio (1 = unbiased) and a calibration plot by forecast decile |
 | Useful for sizing? | If positions were sized to the forecast: typical miss between realized and forecast vol, and the share of windows where realized vol exceeded the forecast by 1.5x or more |
 | Where does it fail? | QLIKE in calm / normal / stressed markets (terciles of market-wide vol at forecast time), for young listings, and inside vs outside earnings windows (from the earnings calendar's start, January 2025) |
 
-The parent run carries `evaluation.html` (open it in the run's Artifacts), `evaluation.csv` and `plots/calibration.png`; each model's child run has the same numbers as metrics (`dm/`, `calibration/`, `sizing/`, `qlike_slice/`).
+The parent run carries `evaluation.html` (open it in the run's Artifacts), `evaluation.csv` and `plots/calibration_h3.png`; each model's child run has the same numbers as metrics (`dm/`, `calibration/`, `sizing/`, `qlike_slice/`), averaged over horizons.
 
 **Promotion rule:**
-1. The best HAR replaces the champion's configuration only if it is significantly better (DM p < 0.05); otherwise the champion's configuration is refit, so near-ties don't flip the model back and forth.
-2. The refit becomes `@champion` only if it beats EWMA with DM p < 0.05.
-3. ...and passes sanity checks: finite coefficients, plausible persistence and smearing, forecast vols between 0.5% and 500%.
+1. The best HAR (lowest QLIKE averaged over horizons) replaces the champion's configuration only if it is significantly better (DM p < 0.05); otherwise the champion's configuration is refit, so near-ties don't flip the model back and forth.
+2. The refit becomes `@champion` only if it beats EWMA over all horizons with DM p < 0.05,
+3. EWMA is not significantly better at any single horizon,
+4. and it passes sanity checks at every horizon: finite coefficients, plausible persistence and smearing, forecast vols between 0.5% and 500%.
 
 The decision and its reasons are tags on the run (`decision`, `decision_reasons`) and on the model version.
 
@@ -108,21 +113,20 @@ The decision and its reasons are tags on the run (`decision`, `decision_reasons`
 ```python
 import mlflow
 mlflow.set_tracking_uri("http://127.0.0.1:5055")
-mlflow.MlflowClient().set_registered_model_alias("vol-har-h3", "champion", "<version>")
+mlflow.MlflowClient().set_registered_model_alias("vol-har", "champion", "<version>")
 ```
-
-The next morning's forecast uses that version.
 
 ## Dashboard: serving and the Volatility tab
 
 **Serving** (`app/backend/serving.py`).
-The backend resolves `vol-har-h<H>@champion` to a version, downloads that version's files once into `data/cache/models/vol-har-h<H>/v<version>/` (straight from GCS) and loads it as an MLflow pyfunc, so any model training registers can be served the same way.
+The backend resolves `vol-har@champion` to a version, downloads that version's files once into `data/cache/models/vol-har/v<version>/` (straight from GCS) and loads it as an MLflow pyfunc, so any model training registers can be served the same way.
+It asks the model for each horizon in turn, giving it the last 60 sessions of bars.
 It checks the alias again every 30 minutes: a promotion or a rollback reaches the dashboard without a restart.
 If MLflow can't be reached it serves the last version it loaded, from the cache, and the tab says so.
 It finds MLflow through the proxy on 127.0.0.1:5055 when that is running, else the Cloud Run service with an identity token from your gcloud login.
 
 **The Volatility tab.** `portfolio-manager start`, then **Volatility**.
-The horizon picker (1, 3, 5, 10 or 21 sessions) switches every number below to that horizon's champion and window.
+The horizon picker (1, 3, 5, 10 or 21 sessions) switches every number below to that horizon's forecasts and window.
 
 - **Summary strip:** the latest bars and forecast session, the champion version served (and whether from the cache), backtest QLIKE (champion vs EWMA).
 - **Trading universe** (the `pm_lake.universe` catalog, indexes excluded): your position weight (negative for shorts), the champion's and EWMA's forecasts for the holding window, realized vol of the last session and the past month, and the forecast's change versus the past month.
@@ -145,8 +149,8 @@ From a notebook:
 ```python
 import mlflow
 mlflow.set_tracking_uri("http://127.0.0.1:5055")
-model = mlflow.pyfunc.load_model("models:/vol-har-h3@champion")
-model.predict(daily_bars)   # symbol, date, open, high, low, close, volume -> one row per symbol
+model = mlflow.pyfunc.load_model("models:/vol-har@champion")
+model.predict(daily_bars, params={"horizon": 5})   # symbol, date, open, high, low, close, volume -> one row per symbol
 ```
 
 Model files are read from GCS with the credentials in `.env` (`GOOGLE_APPLICATION_CREDENTIALS`).
@@ -175,7 +179,7 @@ The image tag is the commit, and the run's `mlflow.source.git.commit` tag names 
   ```
 
   Each registered version carries its own copy of `volmodels.py`, so older versions keep predicting the way they were trained.
-- **Roll back a champion:** in the UI (Models -> vol-har-h<H> -> version -> aliases) or `mlflow.MlflowClient().set_registered_model_alias("vol-har-h3", "champion", "<version>")`.
+- **Roll back a champion:** in the UI (Models -> vol-har -> version -> aliases) or `mlflow.MlflowClient().set_registered_model_alias("vol-har", "champion", "<version>")`.
 - **Schedule:** `local.vol_jobs` in `pipeline/gcp/ml.tf` (cron in America/New_York).
 - **Library versions:** the image installs `pipeline/vol_pipeline/requirements.txt`, pinned to `uv.lock`; keep them in step when upgrading.
 

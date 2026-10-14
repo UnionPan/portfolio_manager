@@ -171,3 +171,74 @@ def test_qlike_and_ewma() -> None:
     assert f.tolist() == pytest.approx([3 * 1.0, 3 * 1.5, 3 * 2.75])
     # 20% annual vol = 0.04 / 252 per day; over 3 days that is 3 * 0.04 / 252
     assert vm.annualized_vol(3 * 0.04 / 252, 3) == pytest.approx(0.2)
+
+
+# ---- one model for every horizon ----------------------------------------- #
+
+
+def _two_names() -> tuple[pd.DataFrame, dict[str, str]]:
+    v = pd.concat([_simulate_har("A", (-1.0, 0.3, 0.3, 0.25), 900, 5),
+                   _simulate_har("B", (-0.8, 0.2, 0.4, 0.3), 900, 6),
+                   _simulate_har("NEW", (-1.0, 0.3, 0.3, 0.25), 120, 7)])
+    return v, {"A": "Tech", "B": "Tech", "NEW": "Tech"}
+
+
+@pytest.mark.parametrize("pooling", ["stock", "shrunk", "sector"])
+def test_stacked_fit_equals_one_fit_per_horizon(pooling: str) -> None:
+    v, sectors = _two_names()
+    fit = vm.fit_har(vm.har_panel(v, (1, 3, 10), lag=1), sectors, pooling=pooling)
+    assert fit.horizons == [1, 3, 10]
+    for h in (1, 3, 10):
+        alone = vm.fit_har(vm.har_features(v, h, lag=1), sectors, pooling=pooling).coefs
+        pd.testing.assert_frame_equal(fit.at(h).coefs, alone)
+
+
+def test_stacked_walk_forward_equals_one_per_horizon() -> None:
+    """Purging each row by its own target window: every horizon trains on exactly
+    the rows it would alone, so the stacked backtest is the per-horizon backtests."""
+    v, sectors = _two_names()
+    panel = vm.har_panel(v, (1, 5), lag=1)
+    for fit in (lambda tr: vm.fit_har(tr, sectors, pooling="shrunk"), None):
+        stacked = vm.walk_forward(panel, fit, start="2014-06-02", step=21)
+        for h in (1, 5):
+            alone = vm.walk_forward(vm.har_features(v, h, lag=1), fit, start="2014-06-02", step=21)
+            got = stacked[stacked["horizon"] == h].drop(columns="horizon").reset_index(drop=True)
+            pd.testing.assert_frame_equal(got, alone.reset_index(drop=True), check_dtype=False)
+
+
+def test_stacked_purge_is_per_row() -> None:
+    v, _ = _two_names()
+    panel = vm.har_panel(v[v["symbol"] == "A"], (1, 10))
+    dates = np.sort(panel["date"].unique())
+    seen = []
+
+    def spy(train: pd.DataFrame) -> vm.HarFit:
+        seen.append(train.groupby("horizon")["date"].max())
+        return vm.fit_har(train, pooling="stock", min_obs=50)
+
+    vm.walk_forward(panel, spy, start=dates[600], step=50)
+    last = seen[0]
+    gap = {h: 600 - int(np.searchsorted(dates, np.datetime64(last[h]))) for h in (1, 10)}
+    assert gap == {1: 2, 10: 11}     # each horizon's last label ends the session before the test block
+
+
+def test_in_between_horizons_interpolate_in_log_horizon() -> None:
+    v, sectors = _two_names()
+    fit = vm.fit_har(vm.har_panel(v, (3, 10)), sectors, pooling="stock")
+    lo, hi, mid = fit.at(3).coefs, fit.at(10).coefs, fit.at(5).coefs
+    w = (np.log(5) - np.log(3)) / (np.log(10) - np.log(3))
+    assert mid["b0"].to_numpy() == pytest.approx((1 - w) * lo["b0"] + w * hi["b0"])
+    assert mid["method"].str.endswith("(interpolated 3..10)").all()
+    f3, f5, f10 = (vm.forecast_latest(fit, _bars("A", list(np.linspace(10, 12, 40))).assign(symbol="A"), h)
+                   ["forecast_var"].iloc[0] for h in (3, 5, 10))
+    assert f3 < f5 < f10                                 # more sessions, more total variance
+    with pytest.raises(ValueError, match="outside the trained range"):
+        fit.at(21)
+
+
+def test_ewma_on_a_panel_scales_each_row_by_its_horizon() -> None:
+    v = pd.DataFrame({"symbol": "A", "date": pd.bdate_range("2024-01-02", periods=3), "var": [1.0, 2.0, 4.0]})
+    panel = vm.har_panel(v, (1, 3))
+    f = vm.ewma_forecast(panel, lam=0.5)
+    assert f[panel["horizon"] == 1].tolist() == pytest.approx([1.0, 1.5, 2.75])
+    assert f[panel["horizon"] == 3].tolist() == pytest.approx([3.0, 4.5, 8.25])

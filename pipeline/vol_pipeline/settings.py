@@ -18,12 +18,7 @@ CHAMPION = "champion"
 # docs/portfolio-engine.md: decide with data through session t, trade at the close
 # of t+1, hold H sessions. Vol targets therefore cover sessions t+2 .. t+1+H.
 HORIZONS, DEFAULT_HORIZON, LAG = conventions.HORIZONS, conventions.DEFAULT_HORIZON, conventions.LAG
-
-
-def model_name(horizon: int) -> str:
-    """One registered model per horizon, each with its own @champion."""
-    return f"vol-har-h{horizon}"
-
+MODEL_NAME = "vol-har"         # one registered model for every horizon (predict params {"horizon": H})
 
 EVAL_START = "2020-01-02"     # walk-forward test period starts here
 
@@ -31,7 +26,7 @@ EVAL_START = "2020-01-02"     # walk-forward test period starts here
 BACKTEST_SCHEMA = pa.schema([
     ("symbol", pa.string()),
     ("date", pa.date32()),                # forecast made at this session's close
-    ("model", pa.string()),               # candidate: ewma, har_stock, har_shrunk, har_sector
+    ("model", pa.string()),               # candidate: ewma, har_shrunk, har_sector
     ("horizon", pa.int64()),
     ("lag", pa.int64()),
     ("forecast_var", pa.float64()),       # total variance over sessions t+1+lag .. t+lag+horizon

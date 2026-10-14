@@ -115,7 +115,7 @@ export interface AgentResult {
 // sessions t+1 .. t+horizon.
 
 export interface VolModel {
-  name: string;       // ewma, har_stock, har_shrunk, har_sector
+  name: string;       // ewma, har_shrunk, har_sector
   is_champion: boolean;
   is_baseline: boolean;
   qlike_backtest: number;
