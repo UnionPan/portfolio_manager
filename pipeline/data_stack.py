@@ -113,8 +113,10 @@ class DataPipelineStack(Stack):
         read_token = iam.PolicyStatement(actions=["ssm:GetParameter"],
                                          resources=[param_arn(TOKEN_PARAMETER)])
 
-        def function(name: str, handler: str, *, memory: int, timeout: Duration,
-                     retries: int, max_age: Duration, description: str) -> lambda_.Function:
+        def function(name: str, handler: str, *, memory: int, timeout: Duration, retries: int,
+                     max_age: Duration, description: str, single_file: bool = False) -> lambda_.Function:
+            """single_file: the job reads a whole table, changes it and writes it back, so two runs at
+            once could lose one's rows; it runs one at a time (others wait in the async queue)."""
             log_group = logs.LogGroup(self, f"{name}Logs", log_group_name=f"/aws/lambda/pm-{name}",
                                       retention=logs.RetentionDays.ONE_MONTH,
                                       removal_policy=RemovalPolicy.DESTROY)
@@ -124,6 +126,7 @@ class DataPipelineStack(Stack):
                 handler=f"pm_pipeline.handlers.{handler}", code=code, layers=[layer],
                 memory_size=memory, timeout=timeout, log_group=log_group,
                 retry_attempts=retries, max_event_age=max_age,
+                reserved_concurrent_executions=1 if single_file else None,
                 environment={
                     "DATA_BUCKET": bucket.bucket_name,
                     "TOKEN_PARAMETER": TOKEN_PARAMETER,
@@ -148,11 +151,11 @@ class DataPipelineStack(Stack):
             description="1-minute bars for the day, merge quote snapshots, universe snapshot")
         daily_history = function(
             "daily-history", "daily_history", memory=1024, timeout=Duration.minutes(10),
-            retries=1, max_age=Duration.hours(2),
+            retries=1, max_age=Duration.hours(2), single_file=True,
             description="Official daily bars since 2016 (rewritten nightly) and earnings dates")
         dividends = function(
             "dividends", "dividends", memory=512, timeout=Duration.minutes(5),
-            retries=1, max_age=Duration.hours(2),
+            retries=1, max_age=Duration.hours(2), single_file=True,
             description="Cash dividends since 2016 from Yahoo Finance (for total returns)")
         macro = function(
             # 1 GB: NFCI/STLFSI4 carry ~400k/250k vintage rows. No whole-job retry:
@@ -163,15 +166,15 @@ class DataPipelineStack(Stack):
         fundamentals = function(
             # ~3M facts for ~150 companies held in memory while the table is rewritten
             "fundamentals", "fundamentals", memory=3008, timeout=Duration.minutes(15),
-            retries=1, max_age=Duration.hours(6),
+            retries=1, max_age=Duration.hours(6), single_file=True,
             description="Every XBRL fact in the stocks' SEC filings, append-only by filing")
         insider = function(
             "insider-trades", "insider_trades", memory=1024, timeout=Duration.minutes(10),
-            retries=1, max_age=Duration.hours(2),
+            retries=1, max_age=Duration.hours(2), single_file=True,
             description="SEC Form 4 insider transactions filed in the past week, append-only by filing")
         short_interest = function(
             "short-interest", "short_interest", memory=512, timeout=Duration.minutes(5),
-            retries=1, max_age=Duration.hours(2),
+            retries=1, max_age=Duration.hours(2), single_file=True,
             description="FINRA short interest since 2017, the last 120 days refetched nightly")
         analyst = function(
             "analyst-ratings", "analyst_ratings", memory=512, timeout=Duration.minutes(2),

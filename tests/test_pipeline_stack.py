@@ -178,3 +178,9 @@ def test_lambda_bundle_holds_only_the_collectors(tmp_path: Path) -> None:
         top = {p.name for p in bundle.iterdir()}
         assert "pm_pipeline" in top and "universe.csv" in top
         assert not top & {"gcp", "vol_pipeline", "cdk.out", "app.py", "data_stack.py"}
+
+
+def test_jobs_that_rewrite_a_whole_file_never_run_twice_at_once(template: Template) -> None:
+    single = {f["Properties"]["FunctionName"] for f in template.find_resources("AWS::Lambda::Function").values()
+              if f["Properties"].get("ReservedConcurrentExecutions") == 1}
+    assert single == {"pm-daily-history", "pm-dividends", "pm-fundamentals", "pm-insider-trades", "pm-short-interest"}

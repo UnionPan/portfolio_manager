@@ -79,7 +79,7 @@ FORM4 = b"""<?xml version="1.0"?>
     <nonDerivativeHolding><securityTitle><value>Common Stock</value></securityTitle></nonDerivativeHolding>
     <nonDerivativeTransaction>
       <securityTitle><value>Common Stock</value></securityTitle>
-      <transactionDate><value>2026-10-10</value></transactionDate>
+      <transactionDate><value>2026-10-10-05:00</value></transactionDate>
       <transactionCoding><transactionCode>S</transactionCode></transactionCoding>
       <transactionAmounts><transactionShares><value>200</value></transactionShares>
         <transactionPricePerShare><value></value></transactionPricePerShare>

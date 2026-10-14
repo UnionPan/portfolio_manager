@@ -72,7 +72,8 @@ def submissions_url(cik: str) -> str:
 
 
 def _day(text: str | None) -> date | None:
-    return date.fromisoformat(text) if text else None
+    """A date, ignoring a timezone suffix some filers add (2026-05-13-05:00)."""
+    return date.fromisoformat(text[:10]) if text else None
 
 
 def facts_table(symbol: str, cik: str, facts: dict[str, Any], ingested_at: datetime) -> pa.Table:
