@@ -18,6 +18,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from agents import tracing
+
 
 @dataclass(frozen=True)
 class Tool:
@@ -74,19 +76,21 @@ class Toolbox:
     def call(self, name: str, arguments: dict[str, Any] | None) -> str:
         """Run a tool by name, returning a string result. Never raises."""
         arguments = arguments or {}
-        tool = self._tools.get(name)
-        if tool is None:
-            result = _to_text(
-                {"error": f"unknown tool {name!r}; available: {self.names}"}
-            )
-            self.calls.append(ToolCallRecord(name, arguments, result, ok=False))
-            return result
-        try:
-            result = _to_text(tool.fn(**arguments))
-            ok = True
-        except Exception as exc:
-            result = _to_text({"error": f"{type(exc).__name__}: {exc}"})
-            ok = False
+        with tracing.span(name, "TOOL", arguments) as span:
+            tool = self._tools.get(name)
+            if tool is None:
+                result = _to_text({"error": f"unknown tool {name!r}; available: {self.names}"})
+                ok = False
+            else:
+                try:
+                    result = _to_text(tool.fn(**arguments))
+                    ok = True
+                except Exception as exc:
+                    result = _to_text({"error": f"{type(exc).__name__}: {exc}"})
+                    ok = False
+            span.set_outputs(result)
+            if not ok:
+                span.set_status("ERROR")
         self.calls.append(ToolCallRecord(name, arguments, result, ok=ok))
         return result
 

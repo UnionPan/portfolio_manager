@@ -6,8 +6,10 @@ import os
 
 import uvicorn
 
+from agents import tracing
 from app.backend.main import create_app
 
+tracing.setup()
 app = create_app()
 
 if __name__ == "__main__":

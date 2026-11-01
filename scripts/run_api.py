@@ -12,10 +12,12 @@ import os
 
 import uvicorn
 
+from agents import tracing
 from app.backend.main import create_app
 
 
 def main() -> None:
+    tracing.setup()
     app = create_app()
     uvicorn.run(
         app,

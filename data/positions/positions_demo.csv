@@ -1,0 +1,18 @@
+# SYNTHETIC DEMO PORTFOLIO - no real account holdings or trade recommendations.
+# Shares, cost bases, acquisition dates, and cash are fabricated for a live presentation.
+# Sized to approximately USD 100000 NAV using cached closes from 2026-10-02.
+# Includes 10 longs, 2 shorts, 11 percent cash, and a concentrated NVDA position.
+# Negative shares represent shorts; cost_basis is the fictional per-share entry price.
+ticker,shares,cost_basis,acquired,cash,as_of
+NVDA,102.5860,215.23,2026-06-01,11000.04,2026-10-02
+MSFT,27.0516,476.13,2026-06-01,,
+AAPL,32.9647,306.99,2026-06-01,,
+AMD,12.6201,684.62,2026-06-01,,
+AMZN,39.7583,231.40,2026-06-01,,
+GOOG,23.5052,313.12,2026-06-01,,
+JPM,24.0688,305.79,2026-06-01,,
+CEG,23.3019,236.89,2026-06-01,,
+KO,58.3771,78.80,2026-06-01,,
+COST,6.5171,994.30,2026-06-01,,
+TSLA,-18.8888,389.12,2026-06-01,,
+PLTR,-21.1921,198.19,2026-06-01,,

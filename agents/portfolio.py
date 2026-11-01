@@ -23,6 +23,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+from agents import tracing
 from agents.loop import default_completion, run_tool_loop
 from agents.tools import Toolbox, ToolCallRecord
 from agents.tools.portfolio_tools import build_portfolio_toolbox
@@ -84,18 +85,29 @@ class PortfolioAgent:
 
     def run(self, query: str) -> PortfolioResult:
         """Answer `query`, returning the proposal path and full tool trace."""
-        outcome = run_tool_loop(
-            completion_fn=self.completion_fn,
-            model=self.model,
-            system_prompt=self.system_prompt,
-            query=query,
-            toolbox=self.toolbox,
-            max_steps=self.max_steps,
-            temperature=self.temperature,
-        )
-        proposal_path = self._proposal_path_from_calls()
-        if proposal_path is None and self.autosave and outcome.answer.strip():
-            proposal_path = self._autosave(query, outcome.answer)
+        with tracing.span("PortfolioAgent", "AGENT", {"query": query}) as span:
+            span.set_attribute("model", self.model)
+            outcome = run_tool_loop(
+                completion_fn=self.completion_fn,
+                model=self.model,
+                system_prompt=self.system_prompt,
+                query=query,
+                toolbox=self.toolbox,
+                max_steps=self.max_steps,
+                temperature=self.temperature,
+            )
+            proposal_path = self._proposal_path_from_calls()
+            if proposal_path is None and self.autosave and outcome.answer.strip():
+                proposal_path = self._autosave(query, outcome.answer)
+
+            span.set_outputs(
+                {
+                    "answer": outcome.answer,
+                    "proposal_path": proposal_path,
+                    "tools_used": [c.name for c in self.toolbox.calls],
+                    "steps": outcome.steps,
+                }
+            )
 
         return PortfolioResult(
             query=query,

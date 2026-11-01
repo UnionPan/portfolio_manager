@@ -22,6 +22,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+from agents import tracing
 from agents.loop import default_completion, run_tool_loop
 
 # Re-exported for backwards compatibility with existing imports/tests.
@@ -86,18 +87,29 @@ class ResearchAgent:
 
     def run(self, query: str) -> ResearchResult:
         """Answer `query`, returning the memo path and full tool trace."""
-        outcome = run_tool_loop(
-            completion_fn=self.completion_fn,
-            model=self.model,
-            system_prompt=self.system_prompt,
-            query=query,
-            toolbox=self.toolbox,
-            max_steps=self.max_steps,
-            temperature=self.temperature,
-        )
-        memo_path = self._memo_path_from_calls()
-        if memo_path is None and self.autosave and outcome.answer.strip():
-            memo_path = self._autosave(query, outcome.answer)
+        with tracing.span("ResearchAgent", "AGENT", {"query": query}) as span:
+            span.set_attribute("model", self.model)
+            outcome = run_tool_loop(
+                completion_fn=self.completion_fn,
+                model=self.model,
+                system_prompt=self.system_prompt,
+                query=query,
+                toolbox=self.toolbox,
+                max_steps=self.max_steps,
+                temperature=self.temperature,
+            )
+            memo_path = self._memo_path_from_calls()
+            if memo_path is None and self.autosave and outcome.answer.strip():
+                memo_path = self._autosave(query, outcome.answer)
+
+            span.set_outputs(
+                {
+                    "answer": outcome.answer,
+                    "memo_path": memo_path,
+                    "tools_used": [c.name for c in self.toolbox.calls],
+                    "steps": outcome.steps,
+                }
+            )
 
         return ResearchResult(
             query=query,
