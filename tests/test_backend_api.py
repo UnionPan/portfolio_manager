@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import requests
 from fastapi.testclient import TestClient
 
 import agents.tools.portfolio_tools as pt
@@ -150,6 +151,8 @@ class FakeEngineMarket:
                                         "close": close, "volume": 1_000_000}))
         universe = pd.DataFrame({"symbol": list(ENGINE_SECTORS), "name": list(ENGINE_SECTORS),
                                  "sector": list(ENGINE_SECTORS.values()), "asset_class": "stock"})
+        universe["theme"] = universe["sector"].map({"Mega-cap Tech": "Mega-cap Platforms",
+                                                    "Semiconductors": "Compute & Data-center Chips"})
         return MarketData(pd.concat(frames, ignore_index=True), universe, None,
                           CostModel(pd.Series(5e-4, index=list(ENGINE_SECTORS))))
 
@@ -433,15 +436,65 @@ def test_no_order_or_money_routes(tmp_path: Path, synthetic_market: None) -> Non
         assert banned not in paths, f"forbidden route fragment: {banned}"
 
 
+def test_engine_limits_check_the_live_book(tmp_path: Path, synthetic_market: None) -> None:
+    from core.engine import limits
+
+    asked = []
+
+    def ratios(symbols: list[str]) -> dict[str, float]:
+        asked.append(list(symbols))
+        return {s: 0.30 for s in symbols if s != "NVDA"}          # Robinhood doesn't list NVDA here
+
+    api = _client(tmp_path, engine_data=EngineData(FakeEngineMarket(), maintenance=ratios))
+    body = api.get("/api/engine/limits").json()
+    rows = {r["name"]: r for r in body["limits"]}
+    assert list(rows) == list(limits.MEASURES) and body["horizon"] == 21    # the repo's file, in order
+    gross = rows["gross"]
+    assert 0 < gross["value"] < 1 and gross["status"] == "ok" and gross["room"] == pytest.approx(1.5 - gross["value"])
+    cushion = rows["margin_cushion"]                                          # cash left over: no loan
+    assert cushion["value"] == 1.0 and cushion["floor"] and "NVDA" in cushion["detail"]
+    assert rows["largest_theme"]["detail"] in {"Mega-cap Platforms", "Compute & Data-center Chips"}
+    assert rows["forecast_vol"]["value"] > 0 and rows["market_beta"]["status"] != "unmeasured"
+    assert rows["drawdown"]["status"] == rows["expected_shortfall"]["status"] == "unmeasured"
+    api.get("/api/engine/limits")                                             # ratios are kept for the day
+    assert asked == [["AAPL", "MSFT", "NVDA"], ["NVDA"]]
+
+    (tmp_path / "plain").mkdir()
+    plain = _client(tmp_path / "plain")                                       # test data: no ratios at all
+    row = next(r for r in plain.get("/api/engine/limits").json()["limits"] if r["name"] == "margin_cushion")
+    assert row["status"] == "unmeasured" and "could not be read" in row["detail"]
+
+
+def test_maintenance_ratios_read_robinhood_instruments() -> None:
+    from core.broker import maintenance_ratios
+
+    class Resp:
+        def __init__(self, rows: list[dict]) -> None:
+            self.rows = rows
+
+        def raise_for_status(self) -> None: ...
+
+        def json(self) -> dict:
+            return {"results": self.rows}
+
+    def get(url: str, params: dict, timeout: float) -> Resp:
+        if params["symbol"] == "DOWN":
+            raise requests.ConnectionError("offline")
+        return Resp([{"symbol": params["symbol"], "maintenance_ratio": "0.4500"}] if params["symbol"] == "SNDK" else [])
+
+    assert maintenance_ratios(["sndk", "GONE", "DOWN"], get=get) == {"SNDK": 0.45}
+
+
 def test_book_risk_betas_and_earnings_window() -> None:
     from app.backend import engine as eng
+    from core.engine import limits
 
     rng = np.random.default_rng(3)
     idx = pd.bdate_range("2025-01-01", periods=300)
     spy = rng.normal(0, 0.01, len(idx))
     rets = pd.DataFrame({"SPY": spy, "HI": 2 * spy + rng.normal(0, 0.001, len(idx)), "NEW": np.nan}, index=idx)
     rets.loc[idx[-30:], "NEW"] = rng.normal(0, 0.01, 30)
-    betas = eng._betas(rets, ["HI", "NEW", "GONE"])
+    betas = limits.betas(rets, ["HI", "NEW", "GONE"])
     assert betas["HI"] == pytest.approx(2.0, abs=0.02) and set(betas) == {"HI"}   # NEW: under 60 days
 
     t = pd.Timestamp("2026-10-09")                     # a Friday; 3 sessions: Mon 12 .. Wed 14

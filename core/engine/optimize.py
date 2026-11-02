@@ -114,6 +114,13 @@ def flat_covariance(cov: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(flat * np.outer(sd, sd), index=cov.index, columns=cov.columns)
 
 
+def book_variance(w: pd.Series, cov: pd.DataFrame) -> float:
+    """The reported variance of a book: wᵀΣw or, if larger, the same with flat_covariance.
+    Names outside `cov` count as zero; callers list them."""
+    x = w.reindex(cov.index).fillna(0.0).to_numpy()
+    return max(float(x @ cov.to_numpy() @ x), float(x @ flat_covariance(cov).to_numpy() @ x))
+
+
 def risk_contributions(w: pd.Series, cov: pd.DataFrame) -> pd.Series:
     """Euler decomposition: each name's share of portfolio variance (sums to 1)."""
     names = list(w.index)

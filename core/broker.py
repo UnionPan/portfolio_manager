@@ -39,6 +39,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import requests
 from dotenv import load_dotenv
 from loguru import logger
 
@@ -135,6 +136,27 @@ def live_quote(q: dict[str, Any], now: datetime) -> LiveQuote | None:
     traded = q.get("venue_last_non_reg_trade_time")
     session = "regular" if not extended else "overnight" if traded and overnight(traded) else "extended"
     return LiveQuote(price, num("adjusted_previous_close") or num("previous_close"), session, q.get("updated_at"))
+
+
+_INSTRUMENTS_URL = "https://api.robinhood.com/instruments/"
+
+
+def maintenance_ratios(symbols: Iterable[str], *, get: Any = requests.get, timeout: float = 10.0) -> dict[str, float]:
+    """Robinhood's maintenance margin ratio per symbol: the share of a long position's value the
+    account must keep as equity (0.25 base, higher for volatile names). Public instrument data, no
+    login; a symbol Robinhood doesn't list, or a failed request, is left out."""
+    out = {}
+    for symbol in symbols:
+        try:
+            resp = get(_INSTRUMENTS_URL, params={"symbol": symbol.upper()}, timeout=timeout)
+            resp.raise_for_status()
+            rows = resp.json().get("results") or []
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning(f"maintenance ratio for {symbol}: {exc}")
+            continue
+        if rows and rows[0].get("maintenance_ratio") is not None:
+            out[symbol.upper()] = float(rows[0]["maintenance_ratio"])
+    return out
 
 
 class RobinhoodClient:

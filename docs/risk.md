@@ -23,10 +23,10 @@ The levels below are targets, so today's book is in breach of most of them, and 
 | Gross exposure | Σ\|position value\| / equity | 1.3× | 1.5× | 2.46× |
 | Largest name | \|value\| / equity | 20% | 25% | 48% (SNDK) |
 | Largest theme | Σ\|value\| over the theme / equity ([themes.md](themes.md)) | 40% | 50% | 95% (Memory & Storage) |
-| Forecast vol | Annualized, 21-session horizon: the vol champion's forecasts with the engine's QIS correlation | 45% | 60% | first report |
+| Forecast vol | Annualized, 21-session horizon: the vol champion's forecasts with the engine's QIS correlation | 45% | 60% | 129% |
 | Expected shortfall | 97.5%, one session, as a share of equity (section 4) | 6% | 8% | first report |
 | Drawdown | Equity below its running peak, deposits and withdrawals removed | 15% | 25% | first report |
-| Market beta | To SPY, one year of daily returns, times gross | 1.3 | 1.6 | first report |
+| Market beta | Σ wᵢβᵢ, each name's beta to SPY over one year of daily returns | 1.3 | 1.6 | 7.35 |
 
 The levels live in `risk_limits.toml` at the repo root, versioned like `pipeline/universe.csv`; the dashboard and the cloud job both read it.
 A limit can be switched off by leaving its levels out.
@@ -133,7 +133,8 @@ It comes after the weekly check is in place.
 6. The Risk tab.
 7. The intraday margin watch.
 
-Each step is tested and usable on its own; the dashboard can show the limits after step 1, from the live positions.
+Each step is tested and usable on its own.
+Step 1 is done: `GET /api/engine/limits` checks the live book against the file (the Risk tab, step 6, will show it).
 
 ## Open questions
 

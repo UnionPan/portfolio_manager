@@ -1,0 +1,36 @@
+# Risk limits for the live book (docs/risk.md).
+# Values are shares of the account's equity (0.25 = 25%), except gross exposure and beta (multiples).
+# warn: shown on the dashboard. hard: also emails, and the fix proposes trades to get back inside.
+# Leave a limit out to switch it off.
+
+[margin_cushion]        # the uniform fall in stock prices that triggers a maintenance call; alarms BELOW these
+warn = 0.30
+hard = 0.20
+
+[gross]                 # sum of |position value| / equity
+warn = 1.3
+hard = 1.5
+
+[largest_name]          # one position's |value| / equity
+warn = 0.20
+hard = 0.25
+
+[largest_theme]         # one theme's sum of |value| / equity (docs/themes.md)
+warn = 0.40
+hard = 0.50
+
+[forecast_vol]          # annualized, over the next 21 sessions
+warn = 0.45
+hard = 0.60
+
+[expected_shortfall]    # 97.5%, one session
+warn = 0.06
+hard = 0.08
+
+[drawdown]              # equity below its running peak
+warn = 0.15
+hard = 0.25
+
+[market_beta]           # sum of weight x beta to SPY
+warn = 1.3
+hard = 1.6

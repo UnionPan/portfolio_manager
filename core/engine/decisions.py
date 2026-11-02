@@ -37,7 +37,7 @@ import pandas as pd
 from core import conventions as cv
 from core.engine.backtest import window_returns
 from core.engine.engine import Engine
-from core.engine.optimize import flat_covariance
+from core.engine.optimize import book_variance
 from core.engine.signals import hac_t
 from core.engine.spec import LongOnly, PortfolioSpec, Universe
 
@@ -135,8 +135,7 @@ def decision_backtest(engine: Engine, spec: PortfolioSpec, *, baseline: str | No
         else:
             target = BASELINES[baseline](engine, t, spec)
             cov = engine.inputs(replace(spec, return_model="zero"), as_of=t).cov
-            x = target.reindex(cov.index).fillna(0.0).to_numpy()
-            predicted = max(float(x @ cov.to_numpy() @ x), float(x @ flat_covariance(cov).to_numpy() @ x))
+            predicted = book_variance(target, cov)
         trade_cost = costs.breakdown(target, actual, h)[["spread_cost", "borrow_cost"]].to_numpy().sum()
         daily = window.reindex(columns=target.index)
         flat = int(daily.isna().any().sum())

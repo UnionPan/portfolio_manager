@@ -28,9 +28,19 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from app.backend import frontier as fr
+from core import broker
 from core import conventions as cv
-from core.engine import Engine, LongOnly, LongShort, MarketData, PortfolioSpec, Universe, options
-from core.engine.optimize import InfeasibleSpecError, flat_covariance, risk_contributions
+from core.engine import (
+    Engine,
+    LongOnly,
+    LongShort,
+    MarketData,
+    PortfolioSpec,
+    Universe,
+    limits,
+    options,
+)
+from core.engine.optimize import InfeasibleSpecError, book_variance, risk_contributions
 
 CACHE_SECONDS = 30 * 60
 NOTE = "Proposal only: nothing is sent to a broker. Review it, then trade it yourself if you agree."
@@ -105,13 +115,18 @@ class EngineData:
                  clock: Callable[[], float] = time.monotonic,
                  risk_free: Callable[[], tuple[float, dt.date] | None] | None = None,
                  earnings: Callable[[], pd.DataFrame] | None = None,
-                 champions: Callable[[MarketData], pd.DataFrame] | None = None) -> None:
+                 champions: Callable[[MarketData], pd.DataFrame] | None = None,
+                 maintenance: Callable[[list[str]], dict[str, float]] | None = None) -> None:
         self._market = market or MarketData.from_bigquery
         # the lake's T-bill yield with the real data; none with injected (test) data unless given
         self._risk_free = risk_free or (_risk_free_from_bq if market is None else (lambda: None))
         self._earnings = earnings or (_earnings_from_bq if market is None else pd.DataFrame)
         # the served champions' forecasts for the latest session (vol model "champion"); none in tests
         self._champions = champions
+        # Robinhood's maintenance ratios (public data); none with injected (test) data unless given
+        self._maintenance = maintenance or (broker.maintenance_ratios if market is None else (lambda symbols: {}))
+        self._ratios: dict[str, float] = {}
+        self._ratios_day: dt.date | None = None
         self._ttl = ttl
         self._clock = clock
         self._lock = threading.Lock()
@@ -142,6 +157,19 @@ class EngineData:
     def refresh(self) -> None:
         with self._lock:
             self._loaded = None
+
+    def maintenance_ratios(self, symbols: list[str]) -> dict[str, float] | None:
+        """Robinhood's maintenance ratios for these symbols, read at most once a day per symbol;
+        None when none could be read."""
+        with self._lock:
+            if self._ratios_day != dt.date.today():
+                self._ratios, self._ratios_day = {}, dt.date.today()
+            missing = [s for s in symbols if s not in self._ratios]
+        got = self._maintenance(missing) if missing else {}     # network: outside the lock
+        with self._lock:
+            self._ratios.update(got)
+            known = {s: self._ratios[s] for s in symbols if s in self._ratios}
+        return known if known or not symbols else None
 
 
 def _loaded_or_503(data: EngineData) -> _Loaded:
@@ -235,25 +263,6 @@ def options_payload(loaded: _Loaded) -> dict[str, Any]:
     }
 
 
-BENCHMARK = "SPY"
-BETA_WINDOW = 252
-
-
-def _betas(returns: pd.DataFrame, names: list[str]) -> dict[str, float]:
-    """Each name's beta to SPY over the last year of daily total returns (pairwise complete)."""
-    if BENCHMARK not in returns:
-        return {}
-    r = returns.tail(BETA_WINDOW)
-    m = r[BENCHMARK]
-    out = {}
-    for s in names:
-        if s in r:
-            pair = pd.concat([r[s], m], axis=1).dropna()
-            if len(pair) >= 60 and pair.iloc[:, 1].var() > 0:
-                out[s] = float(pair.cov().iloc[0, 1] / pair.iloc[:, 1].var())
-    return out
-
-
 def _earnings_in_window(events: pd.DataFrame | None, names: list[str], t: pd.Timestamp, horizon: int,
                         w: pd.Series) -> list[dict[str, Any]]:
     """Reports that land in the next `horizon` sessions: after the close of t ('pm' on t) up to the
@@ -279,9 +288,8 @@ def book_risk(loaded: _Loaded, weights: dict[str, float], horizon: int) -> dict[
     spec = PortfolioSpec(universe=Universe(held_only=True), horizon=horizon, vol_model="champion", return_model="zero")
     inputs = engine.inputs(spec, held=set(w.index), book=w)
     modeled = w.reindex(inputs.symbols).fillna(0.0)
-    x, cov = modeled.to_numpy(), inputs.cov
-    variance = max(float(x @ cov.to_numpy() @ x), float(x @ flat_covariance(cov).to_numpy() @ x))
-    share = risk_contributions(modeled, cov)
+    variance = book_variance(modeled, inputs.cov)
+    share = risk_contributions(modeled, inputs.cov)
     annualize = np.sqrt(cv.TRADING_DAYS / horizon)
     names = {s: {"sector": str(sectors.get(s, "Other")), "weight": _num(w[s]),
                  "vol_ann": _num(inputs.vol[s] * annualize) if s in inputs.vol.index else None,
@@ -292,7 +300,7 @@ def book_risk(loaded: _Loaded, weights: dict[str, float], horizon: int) -> dict[
         agg["weight"] += row["weight"] or 0.0
         agg["gross"] += abs(row["weight"] or 0.0)
         agg["risk_share"] += row["risk_share"] or 0.0
-    betas = _betas(engine.market.total_returns.loc[: inputs.t], list(w.index))
+    betas = limits.betas(engine.market.total_returns.loc[: inputs.t], list(w.index))
     for s, b in betas.items():
         names[s]["beta"] = _num(b)
     return {"as_of": str(inputs.t.date()), "horizon": horizon, "sigma": _num(np.sqrt(variance)),
@@ -302,6 +310,33 @@ def book_risk(loaded: _Loaded, weights: dict[str, float], horizon: int) -> dict[
             "by_sector": {k: {kk: _num(vv) for kk, vv in v.items()} for k, v in by_sector.items()},
             "not_modeled": {s: _num(w[s]) for s in w.index if s not in inputs.symbols},
             "models": inputs.provenance}
+
+
+LIMIT_HORIZON = 21     # forecast vol for the limits: the next month of sessions (docs/risk.md)
+
+
+def book_limits(loaded: _Loaded, weights: dict[str, float], maintenance: dict[str, float] | None) -> dict[str, Any]:
+    """The live book against risk_limits.toml (docs/risk.md): one row per limit, with its value,
+    levels, status and the room left to the hard level. `maintenance` is None when Robinhood's
+    ratios could not be read (the margin cushion is then unmeasured)."""
+    engine = loaded.engine
+    w = pd.Series({k: v for k, v in weights.items() if k != "CASH" and abs(v) > 1e-9}, dtype=float)
+    spec = PortfolioSpec(universe=Universe(held_only=True), horizon=LIMIT_HORIZON, vol_model="champion",
+                         return_model="zero")
+    inputs = engine.inputs(spec, held=set(w.index), book=w)
+    listed = engine.market.universe.set_index("symbol").get("theme", pd.Series(dtype=object))
+    themes = {s: t for s, t in listed.items() if isinstance(t, str) and t}
+    beta = limits.betas(engine.market.total_returns.loc[: inputs.t], list(w.index))
+    r = limits.readings(w, maintenance=maintenance, themes=themes or None, cov=inputs.cov, horizon=LIMIT_HORIZON,
+                        beta=beta)
+    if maintenance is None:
+        r["margin_cushion"] = limits.Reading(None, "Robinhood's maintenance ratios could not be read")
+    if not themes:
+        r["largest_theme"] = limits.Reading(None, "the lake's universe has no themes yet")
+    rows = [{"name": c.name, "label": c.label, "value": _num(c.value), "warn": c.warn, "hard": c.hard,
+             "floor": c.floor, "status": c.status, "room": _num(c.room), "detail": c.detail}
+            for c in limits.check(r, limits.load())]
+    return {"as_of": str(inputs.t.date()), "horizon": LIMIT_HORIZON, "limits": rows}
 
 
 def register(app: FastAPI, data: EngineData, weights: Callable[[], dict[str, float]]) -> None:
@@ -330,6 +365,14 @@ def register(app: FastAPI, data: EngineData, weights: Callable[[], dict[str, flo
         w = book()
         with data.decide_lock:
             return book_risk(loaded, w, horizon)
+
+    @app.get("/api/engine/limits")
+    def engine_limits() -> dict[str, Any]:
+        loaded = _loaded_or_503(data)
+        w = book()
+        symbols = sorted(k for k, v in w.items() if k != "CASH" and abs(v) > 1e-9)
+        with data.decide_lock:
+            return book_limits(loaded, w, data.maintenance_ratios(symbols))
 
     @app.get("/api/frontier")
     def frontier_endpoint(returns: fr.Returns = "momentum", risk: fr.Risk = "forecast",
