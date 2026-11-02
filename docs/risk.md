@@ -1,10 +1,10 @@
 # Risk controls
 
-Status: design, for review before any code (November 2026).
+Status: design approved on November 1, 2026, with the check weekly; built in the order of section 9.
 
 One set of limits, used three ways:
 
-1. A daily check of the live book at 09:00 ET, with an email when a hard limit is broken.
+1. A weekly check of the live book, Mondays at 09:00 ET, with an email when a hard limit is broken.
 2. The engine's optimizer, so its proposals respect the same limits, and a "fix" that finds the smallest trades that clear a breach.
 3. Stress tests: what historical episodes and chosen shocks would do to today's book, margin call included.
 
@@ -53,18 +53,19 @@ Both carry only the last four digits of the account number.
 They also give the project a track record that no longer depends on the laptop running.
 The equity history behind the drawdown limit is backfilled once from Robinhood's portfolio history.
 
-## 3. The daily check (GCP job `risk-check`, 09:00 ET)
+## 3. The weekly check (GCP job `risk-check`, Mondays 09:00 ET)
 
-09:00 ET on session t+1 is the engine's decision time (portfolio-engine.md, section 1), and the morning mirror has landed by then.
+09:00 ET is the engine's decision time (portfolio-engine.md, section 1), so the check sees the book as of Friday's close, before the week's first session, and the morning mirror has landed by then.
+The account snapshot (section 2) stays daily: it is cheap, and the drawdown history, the dashboard and the intraday margin watch (section 8) use it.
 The job:
 
 1. reads the latest account snapshot, prices, the vol champion and correlations through the engine;
 2. computes every limit, the stress tests (section 5) and, when a hard limit is broken, the fix (section 6);
 3. writes one row per limit and per scenario to a `risk_reports` table in BigQuery, so every check is kept;
-4. emails through the existing single alert channel (yp1170@nyu.edu only), by a log-based alert on a structured log entry the job writes.
+4. emails through the GCP project's single alert channel (the one address in terraform.tfvars), by a log-based alert on a structured log entry the job writes.
 
-Emails go out when a hard limit is newly broken, when a broken one gets meaningfully worse (the cushion falls another 5 points, or another limit is broken), and on Mondays while any hard breach lasts, so a breach you've decided to carry doesn't email every morning.
-The email names the broken limits, their values and the top trades of the fix; the full report is on the dashboard.
+An email goes out each Monday that a hard limit is broken.
+It names the broken limits, their values and the top trades of the fix; the full report is on the dashboard.
 
 The job runs in its own image (the engine needs cvxpy, which the vol-train image does not have), built and deployed like `vol-train`.
 
@@ -113,13 +114,14 @@ A Risk tab:
 - each limit with its value, warning and hard levels, and the room left, live from the dashboard's prices;
 - the stress table;
 - the fix's trade list when a hard limit is broken;
-- the morning report's time, and a note when the live view and the morning report disagree.
+- the weekly report's time, and a note when the live view and that report disagree.
 
 ## 8. Next: the intraday margin watch
 
 The 5-minute quote collector on AWS recomputes the margin cushion and gross exposure from the latest snapshot and quotes, and emails when the cushion falls below its hard level during the session.
 It reuses section 1's formula with the snapshot's ratios; nothing else runs intraday.
-It comes after the daily check is in place.
+It runs on AWS, so its email goes to the AWS alert address (yp1170@nyu.edu), unlike the weekly report's.
+It comes after the weekly check is in place.
 
 ## 9. Build order
 
@@ -127,7 +129,7 @@ It comes after the daily check is in place.
 2. The account snapshot tables and the backfill.
 3. Stress tests and ES.
 4. The constraints in the optimizer, and the fix.
-5. The `risk-check` job, `risk_reports`, the email.
+5. The weekly `risk-check` job, `risk_reports`, the email.
 6. The Risk tab.
 7. The intraday margin watch.
 
@@ -135,6 +137,5 @@ Each step is tested and usable on its own; the dashboard can show the limits aft
 
 ## Open questions
 
-- The email cadence in section 3 (new, worse, and Monday reminders).
 - Whether the fix may also buy, for example a hedge, or only trims (the default).
 - Short positions: none today; the margin formula above is for longs, and shorts would add their own requirement.
