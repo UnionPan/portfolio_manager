@@ -90,6 +90,7 @@ There is no history to download later: a missed snapshot is gone.
 **`macro_daily`**: FRED observations with every vintage.
 `realtime_start` and `realtime_end` bound the days each value was the published one, so `store.macro(as_of=...)` returns only what was known on that date.
 Series are listed in `pipeline/pm_pipeline/fred.py`.
+A series FRED fails to return keeps its previous file, and the job only fails (so the alarm emails) once a series has gone 3 weekday runs without an update; a FRED outage of a day or two passes quietly.
 
 **`universe`**: the latest copy of `universe.csv`.
 Its `sector` and `industry` are FactSet's classification as Robinhood reports it (for example Transportation / Other Transportation for Uber, Electronic Technology / Semiconductors for NVIDIA), never typed by hand: after adding names, run `python scripts/classify_universe.py`.

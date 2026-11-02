@@ -842,9 +842,34 @@ def test_macro_writes_series_and_reports_failures(pipeline, monkeypatch: pytest.
 
     monkeypatch.setattr(fred, "fetch_series", fake_fetch)
     assert handlers.macro({"series": ["VIXCLS"]})["written"] == {"VIXCLS": 1}
-    with pytest.raises(RuntimeError, match="BAD"):
+    with pytest.raises(RuntimeError, match="BAD"):                       # never fetched: alarms at once
         handlers.macro({"series": ["DGS10", "BAD"]})
     assert "macro_daily/DGS10.parquet" in pipeline["deps"].lake.keys("macro_daily/")
+
+
+def test_macro_alarms_only_once_a_series_is_stale(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fetched Monday; FRED down Tuesday and Wednesday (no alarm, the file stays); the third
+    missed weekday run, Thursday, alarms. Weekends don't count."""
+    down = {"on": False}
+
+    def fake_fetch(series_id, key, ingested_at=None, **kw):
+        if down["on"]:
+            raise fred.FredError(f"{series_id}: HTTP error after 4 tries")
+        return lake.to_table([{"series_id": series_id, "date": date(2026, 1, 1), "value": 1.0,
+                               "realtime_start": date(2026, 1, 2), "realtime_end": date(9999, 12, 31),
+                               "ingested_at": ingested_at}], lake.MACRO_SCHEMA)
+
+    monkeypatch.setattr(fred, "fetch_series", fake_fetch)
+    handlers.macro({"series": ["VIXCLS"]})                                # Monday 2026-09-28
+    down["on"] = True
+    for _ in ("Tuesday", "Wednesday"):
+        pipeline["now"]["t"] += timedelta(days=1)
+        out = handlers.macro({"series": ["VIXCLS"]})
+        assert list(out["failed"]) == ["VIXCLS"] and out["stale"] == {}
+    pipeline["now"]["t"] += timedelta(days=1)                              # Thursday
+    with pytest.raises(RuntimeError, match=r"not updated in 3 runs.*2026-09-28"):
+        handlers.macro({"series": ["VIXCLS"]})
+    assert handlers._weekdays_since(date(2026, 10, 30), date(2026, 11, 3)) == 2    # Fri -> Tue: Mon, Tue
 
 
 # ---------------------------------------------------------------------- #

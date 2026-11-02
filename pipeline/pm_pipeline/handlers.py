@@ -460,7 +460,26 @@ def dividends(event: dict | None, context: Any = None) -> dict[str, Any]:
 # ---------------------------------------------------------------------- #
 
 
+MACRO_STALE_SESSIONS = 3       # a series alarms only after this many weekday runs without a successful fetch
+
+
+def _weekdays_since(last: date, today: date) -> int:
+    """Weekdays after `last`, through `today`: the macro runs a series has missed."""
+    return sum((last + timedelta(days=i)).weekday() < 5 for i in range(1, (today - last).days + 1))
+
+
+def _last_fetched(d: Deps, key: str) -> date | None:
+    """The New York day a series' file was last written (every row carries that run's ingested_at)."""
+    if not d.lake.exists(key):
+        return None
+    latest = pc.max(d.lake.get(key, columns=["ingested_at"])["ingested_at"]).as_py()
+    return now_et(latest).date() if latest else None
+
+
 def macro(event: dict | None, context: Any = None) -> dict[str, Any]:
+    """Rewrite each FRED series with every vintage. A failed fetch keeps the previous file; it only
+    raises (and the alarm fires) once a series has gone MACRO_STALE_SESSIONS runs without an update,
+    so a FRED outage of a day or two doesn't page."""
     event = event or {}
     d = deps_factory()
     now = d.clock()
@@ -474,10 +493,16 @@ def macro(event: dict | None, context: Any = None) -> dict[str, Any]:
             del table  # the weekly-revised indexes run to 400k rows
         except Exception as e:  # keep going; report every failure at the end
             failed[series_id] = str(e)[:200]
-    result = {"written": written, "failed": failed}
+    today = now_et(now).date()
+    stale = {}
+    for series_id, error in failed.items():
+        last = _last_fetched(d, f"{lake.MACRO}/{series_id}.parquet")
+        if last is None or _weekdays_since(last, today) >= MACRO_STALE_SESSIONS:
+            stale[series_id] = {"last_fetched": str(last) if last else None, "error": error}
+    result = {"written": written, "failed": failed, "stale": stale}
     log.info("macro %s", result)
-    if failed:
-        raise RuntimeError(f"FRED series failed: {failed}")
+    if stale:
+        raise RuntimeError(f"FRED series not updated in {MACRO_STALE_SESSIONS} runs: {stale}")
     return result
 
 

@@ -15,7 +15,7 @@ variable "billing_account" {
 }
 
 variable "alert_email" {
-  description = "The only address that receives budget and sync-failure alerts."
+  description = "The only address that receives this project's alerts (budget, mirror sync, job failures)."
   type        = string
 }
 

@@ -87,7 +87,7 @@ gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name=
   --project=portfolio-manager-lake --limit=30 --format='value(timestamp,textPayload)'
 ```
 
-A failed execution (after its one retry) emails yp1170@nyu.edu, the same single address as every other alert.
+A failed execution (after its one retry) emails the GCP project's single alert address (`alert_email` in `pipeline/gcp/terraform.tfvars`), the same one as the budget and mirror alerts.
 
 ## Evaluation
 
