@@ -13,6 +13,8 @@
     insider_trades 06:45 ET Tue-Sat Form 4 transactions filed in the past week (append-only)
     short_interest 07:15 ET Tue-Sat FINRA short interest, the last 120 days refetched
     analyst_ratings 18:15 ET Mon-Fri today's analyst ratings and price targets (Robinhood)
+    account_snapshot Mon 07:00 ET   the account's positions, cash and maintenance ratios,
+                                     overwriting account/latest.json (no history)
 
 Events are optional overrides, handy for backfills and tests:
     end_of_day      {"dates": ["2026-09-24"]} or {"backfill_days": 25}
@@ -38,7 +40,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from pm_pipeline import audit, collectors, finra, fred, lake, net, sec
+from pm_pipeline import account, audit, collectors, finra, fred, lake, net, sec
 from pm_pipeline import dividends as divs
 from pm_pipeline.market import is_regular_session, now_et, parse_ts, weekdays_back
 from pm_pipeline.robinhood import (
@@ -503,6 +505,25 @@ def macro(event: dict | None, context: Any = None) -> dict[str, Any]:
     log.info("macro %s", result)
     if stale:
         raise RuntimeError(f"FRED series not updated in {MACRO_STALE_SESSIONS} runs: {stale}")
+    return result
+
+
+# ---------------------------------------------------------------------- #
+# The account, for the weekly risk check
+# ---------------------------------------------------------------------- #
+
+ACCOUNT_KEY = "account/latest.json"
+
+
+def account_snapshot(event: dict | None, context: Any = None) -> dict[str, Any]:
+    """Overwrite account/latest.json with the account as of now; no history is kept. GCP can't
+    reach Robinhood, so the weekly risk check (docs/risk.md) reads this file from the mirror."""
+    d = deps_factory()
+    client = _client(d)
+    snapshot = account.fetch(client, d.http, d.clock())
+    d.lake.put_json(ACCOUNT_KEY, snapshot)
+    result = {"positions": len(snapshot["positions"]), "key": ACCOUNT_KEY, "calls": client.calls}
+    log.info("account_snapshot %s", result)
     return result
 
 

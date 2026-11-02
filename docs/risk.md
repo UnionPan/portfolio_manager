@@ -25,7 +25,7 @@ The levels below are targets, so today's book is in breach of most of them, and 
 | Largest theme | Σ\|value\| over the theme / equity ([themes.md](themes.md)) | 40% | 50% | 95% (Memory & Storage) |
 | Forecast vol | Annualized, 21-session horizon: the vol champion's forecasts with the engine's QIS correlation | 45% | 60% | 129% |
 | Expected shortfall | 97.5%, one session, as a share of equity (section 4) | 6% | 8% | first report |
-| Drawdown | Equity below its running peak, deposits and withdrawals removed | 15% | 25% | first report |
+| Drawdown | Equity below its running peak, deposits and withdrawals removed (dashboard only) | 15% | 25% | not yet |
 | Market beta | Σ wᵢβᵢ, each name's beta to SPY over one year of daily returns | 1.3 | 1.6 | 7.35 |
 
 The levels live in `risk_limits.toml` at the repo root, versioned like `pipeline/universe.csv`; the dashboard and the cloud job both read it.
@@ -43,23 +43,21 @@ Robinhood can add concentration surcharges that the published ratios leave out, 
 
 ## 2. Data
 
-Two new lake tables, written by the AWS end-of-day job (read-only calls only):
+GCP can't log in to Robinhood (the session lives in AWS), so the weekly check needs the account handed to it.
+The AWS job `account_snapshot` (Mondays 07:00 ET) overwrites one small file, `account/latest.json`, which the mirror copies to GCS: cash (negative for a margin loan), total and equity value, buying power, and each position's quantity, average cost and maintenance ratio.
+Positions come from the pipeline's Robinhood MCP session; ratios from the public instruments endpoint.
+Only the default account is read, and only its number's last four digits are kept.
 
-- `account_positions` (dt partitions): per held symbol, the quantity, average cost, close price, maintenance and initial margin ratios.
-  Positions come from the pipeline's Robinhood MCP session (`get_equity_positions`, already verified to work); ratios from the public instruments endpoint.
-- `account_balances` (dt partitions): cash (negative for a margin loan), equity value, total value, buying power, deposits and withdrawals since the previous snapshot.
-
-Both carry only the last four digits of the account number.
-They also give the project a track record that no longer depends on the laptop running.
-The equity history behind the drawdown limit is backfilled once from Robinhood's portfolio history.
+No history is kept.
+The dashboard reads the account live, Robinhood keeps the equity history, and the dashboard's paper ledger is the track record.
+So the drawdown limit is the dashboard's alone, from Robinhood's equity history and transfers; the weekly email leaves it out.
 
 ## 3. The weekly check (GCP job `risk-check`, Mondays 09:00 ET)
 
-09:00 ET is the engine's decision time (portfolio-engine.md, section 1), so the check sees the book as of Friday's close, before the week's first session, and the morning mirror has landed by then.
-The account snapshot (section 2) stays daily: it is cheap, and the drawdown history, the dashboard and the intraday margin watch (section 8) use it.
+09:00 ET is the engine's decision time (portfolio-engine.md, section 1), so the check sees the book as of Monday 07:00, priced at Friday's close, before the week's first session; the morning mirror has landed by then.
 The job:
 
-1. reads the latest account snapshot, prices, the vol champion and correlations through the engine;
+1. reads `account/latest.json` (and refuses one older than a day), prices, the vol champion and correlations through the engine;
 2. computes every limit, the stress tests (section 5) and, when a hard limit is broken, the fix (section 6);
 3. writes one row per limit and per scenario to a `risk_reports` table in BigQuery, so every check is kept;
 4. emails through the GCP project's single alert channel (the one address in terraform.tfvars), by a log-based alert on a structured log entry the job writes.
@@ -118,15 +116,15 @@ A Risk tab:
 
 ## 8. Next: the intraday margin watch
 
-The 5-minute quote collector on AWS recomputes the margin cushion and gross exposure from the latest snapshot and quotes, and emails when the cushion falls below its hard level during the session.
-It reuses section 1's formula with the snapshot's ratios; nothing else runs intraday.
+The 5-minute quote collector on AWS recomputes the margin cushion and gross exposure from the account (read live through the same session) and its quotes, and emails when the cushion falls below its hard level during the session.
+It reuses section 1's formula; nothing else runs intraday.
 It runs on AWS, so its email goes to the AWS alert address (yp1170@nyu.edu), unlike the weekly report's.
 It comes after the weekly check is in place.
 
 ## 9. Build order
 
 1. `core/engine/limits.py`: the limits file, every measure and the checks, with tests on hand-computed books.
-2. The account snapshot tables and the backfill.
+2. The account file (`account/latest.json`).
 3. Stress tests and ES.
 4. The constraints in the optimizer, and the fix.
 5. The weekly `risk-check` job, `risk_reports`, the email.
@@ -134,7 +132,7 @@ It comes after the weekly check is in place.
 7. The intraday margin watch.
 
 Each step is tested and usable on its own.
-Step 1 is done: `GET /api/engine/limits` checks the live book against the file (the Risk tab, step 6, will show it).
+Steps 1 and 2 are done: `GET /api/engine/limits` checks the live book against the file (the Risk tab, step 6, will show it), and the account file is written once deployed.
 
 ## Open questions
 

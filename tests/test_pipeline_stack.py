@@ -92,7 +92,8 @@ def test_schedules_run_in_new_york_time(template: Template) -> None:
     by_name = {s["Properties"]["Name"]: s["Properties"] for s in schedules.values()}
     assert set(by_name) == {"pm-token-keeper", "pm-collect-quotes", "pm-end-of-day",
                             "pm-daily-history", "pm-dividends", "pm-macro", "pm-cost-tag",
-                            "pm-fundamentals", "pm-insider-trades", "pm-short-interest", "pm-analyst-ratings"}
+                            "pm-fundamentals", "pm-insider-trades", "pm-short-interest", "pm-analyst-ratings",
+                            "pm-account"}
     for props in by_name.values():
         assert props["ScheduleExpressionTimezone"] == "America/New_York"
     assert by_name["pm-collect-quotes"]["ScheduleExpression"] == "cron(0/5 9-16 ? * MON-FRI *)"
@@ -102,11 +103,13 @@ def test_schedules_run_in_new_york_time(template: Template) -> None:
     assert by_name["pm-dividends"]["ScheduleExpression"] == "cron(30 6 ? * TUE-SAT *)"
     assert by_name["pm-fundamentals"]["ScheduleExpression"] == "cron(0 5 ? * SAT *)"
     assert by_name["pm-analyst-ratings"]["ScheduleExpression"] == "cron(15 18 ? * MON-FRI *)"
+    # before the GCP mirror (07:30 ET in winter) and Monday's 09:00 risk check
+    assert by_name["pm-account"]["ScheduleExpression"] == "cron(0 7 ? * MON *)"
 
 
 def test_lambdas_are_arm64_python313(template: Template) -> None:
     fns = template.find_resources("AWS::Lambda::Function")
-    assert len(fns) == 10
+    assert len(fns) == 11
     for fn in fns.values():
         assert fn["Properties"]["Runtime"] == "python3.13"
         assert fn["Properties"]["Architectures"] == ["arm64"]
@@ -125,7 +128,7 @@ def test_only_token_keeper_can_write_the_session(template: Template) -> None:
 def test_every_job_has_a_failure_alarm(template: Template) -> None:
     fns = template.find_resources("AWS::Lambda::Function")
     alarms = template.find_resources("AWS::CloudWatch::Alarm")
-    assert len(alarms) == len(fns) == 10
+    assert len(alarms) == len(fns) == 11
 
 
 def test_glue_tables(template: Template) -> None:

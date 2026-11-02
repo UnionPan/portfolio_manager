@@ -11,6 +11,7 @@
       ├─ 06:45 Tue-Sat        → insider_trades (SEC Form 4, append-only)
       ├─ 07:15 Tue-Sat        → short_interest (FINRA, twice-monthly figures)
       ├─ 18:15 weekdays       → analyst_ratings (Robinhood, daily snapshot)
+      ├─ Mon 07:00            → account_snapshot (positions, cash, margin ratios; overwritten)
       └─ 07:00 daily          → Cost Explorer: keep the `project` cost-allocation tag active
     S3 (Parquet)  ←→  Glue tables (partition projection)  ←  Athena workgroup `pm`
     Failures and budget  →  SNS topic  →  one email address, nothing else
@@ -53,6 +54,7 @@ MONTHLY_BUDGET_USD = 10
 # Tables copied to the GCP mirror (everything except Athena's scratch results)
 MIRRORED_TABLES = ("bars_1m", "quotes", "bars_1d", "earnings", "macro_daily", "universe", "dividends",
                    "fundamentals", "insider_trades", "short_interest", "analyst_ratings")
+MIRRORED_FILES = ("history", "account")   # prefixes the mirror copies that are not tables
 
 # Parquet -> Glue/Athena column types; the columns come from the lake's schemas (pm_pipeline.lake)
 HIVE_TYPES = {pa.string(): "string", pa.date32(): "date", pa.float64(): "double", pa.int64(): "bigint",
@@ -180,12 +182,16 @@ class DataPipelineStack(Stack):
             "analyst-ratings", "analyst_ratings", memory=512, timeout=Duration.minutes(2),
             retries=1, max_age=Duration.hours(2),
             description="Today's analyst ratings and price targets (Robinhood), a daily snapshot")
+        account = function(
+            "account", "account_snapshot", memory=256, timeout=Duration.minutes(2),
+            retries=1, max_age=Duration.hours(1),
+            description="The account's positions, cash and maintenance ratios (overwrites account/latest.json)")
 
         bucket.grant_read(token_keeper)
         for fn in (quotes, end_of_day, daily_history, dividends, macro, fundamentals, insider, short_interest,
-                   analyst):
+                   analyst, account):
             bucket.grant_read_write(fn)
-        for fn in (token_keeper, quotes, end_of_day, daily_history, analyst):
+        for fn in (token_keeper, quotes, end_of_day, daily_history, analyst, account):
             fn.add_to_role_policy(read_token)
         # Only the token keeper may rotate the session (refresh tokens are single-use).
         token_keeper.add_to_role_policy(iam.PolicyStatement(
@@ -236,6 +242,11 @@ class DataPipelineStack(Stack):
                            description="Analyst ratings snapshot after the close",
                            schedule=cron(minute="15", hour="18", week_day="MON-FRI"),
                            target=invoke(analyst, Duration.hours(2)))
+        # Before the GCP mirror (12:30 UTC, 07:30 ET in winter) and Monday's 09:00 risk check
+        scheduler.Schedule(self, "AccountSchedule", schedule_name="pm-account",
+                           description="The account for the weekly risk check",
+                           schedule=cron(minute="0", hour="7", week_day="MON"),
+                           target=invoke(account, Duration.hours(1)))
         # Budgets can only filter on a cost-allocation tag once it is activated, and
         # AWS only lets you activate it after it has seen the tag on billed resources
         # (up to a day after the first deploy). Re-asserting it daily is free.
@@ -263,6 +274,7 @@ class DataPipelineStack(Stack):
             (insider, 1, "insider trades (SEC Form 4) job failed"),
             (short_interest, 1, "short interest (FINRA) job failed"),
             (analyst, 1, "analyst ratings job failed"),
+            (account, 1, "account snapshot failed (Robinhood session, or its instrument data)"),
         ):
             alarm = cw.Alarm(
                 self, f"{fn.node.id}Errors", alarm_name=f"{fn.function_name}-errors",
@@ -395,7 +407,7 @@ class DataPipelineStack(Stack):
                 actions=["s3:ListBucket", "s3:GetBucketLocation"], resources=[bucket.bucket_arn]))
             transfer_role.add_to_policy(iam.PolicyStatement(
                 actions=["s3:GetObject"],
-                resources=[f"{bucket.bucket_arn}/{t}/*" for t in (*MIRRORED_TABLES, "history")]))
+                resources=[f"{bucket.bucket_arn}/{t}/*" for t in (*MIRRORED_TABLES, *MIRRORED_FILES)]))
             CfnOutput(self, "GcpTransferRoleArn", value=transfer_role.role_arn)
 
         for key, value in {

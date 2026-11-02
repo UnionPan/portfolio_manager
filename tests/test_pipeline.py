@@ -6,6 +6,7 @@ Robinhood is replaced by a fake tool caller; S3 and SSM by moto.
 from __future__ import annotations
 
 import base64
+import dataclasses
 import json
 import sys
 from collections import Counter
@@ -286,6 +287,18 @@ class FakeRobinhood:
     def call_tool(self, name, args):
         self.calls += 1
         self.tools.append(name)
+        if name == "get_accounts":                      # made-up numbers: only the last 4 may be kept
+            return {"data": {"accounts": [{"account_number": "111122223333", "type": "cash", "is_default": False},
+                                          {"account_number": "9876543210", "type": "margin", "is_default": True}]}}
+        if name == "get_portfolio":
+            assert args == {"account_number": "9876543210"}
+            return {"data": {"cash": "-500.00", "total_value": "1000.00", "equity_value": "1500.00",
+                             "buying_power": {"buying_power": "31.47", "display_currency": "USD"}}}
+        if name == "get_equity_positions":
+            return {"data": {"positions": [
+                {"symbol": "aaa", "quantity": "10.500000", "average_buy_price": "100.0", "type": "long"},
+                {"symbol": "SOLD", "quantity": "0.000000", "average_buy_price": "5.0", "type": "long"},
+                {"symbol": "CCC", "quantity": "2", "average_buy_price": "50", "type": "short"}]}}
         if name == "get_equity_historicals" and args.get("interval") == "day":
             return {"data": {"results": [{"symbol": s, "bars": [
                 _day("2026-09-24", 10.0), _day("2026-09-25", 11.0),
@@ -870,6 +883,40 @@ def test_macro_alarms_only_once_a_series_is_stale(pipeline, monkeypatch: pytest.
     with pytest.raises(RuntimeError, match=r"not updated in 3 runs.*2026-09-28"):
         handlers.macro({"series": ["VIXCLS"]})
     assert handlers._weekdays_since(date(2026, 10, 30), date(2026, 11, 3)) == 2    # Fri -> Tue: Mon, Tue
+
+
+def test_account_snapshot_overwrites_one_small_file(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = []
+
+    def instruments(method, url, headers, body):         # Robinhood's public instrument data
+        symbol = url.rsplit("=", 1)[1]
+        asked.append(symbol)
+        rows = [{"symbol": symbol, "maintenance_ratio": "0.4500"}] if symbol == "AAA" else []
+        return 200, {}, json.dumps({"results": rows}).encode()
+
+    monkeypatch.setattr(handlers, "deps_factory", lambda: dataclasses.replace(pipeline["deps"], http=instruments))
+    out = handlers.account_snapshot({})
+    assert out == {"positions": 2, "key": "account/latest.json", "calls": 3}
+    raw = pipeline["s3"].get_object(Bucket=BUCKET, Key="account/latest.json")["Body"].read().decode()
+    snap = json.loads(raw)
+    assert snap["account"] == "3210" and "9876543210" not in raw
+    assert (snap["type"], snap["cash"], snap["total_value"], snap["buying_power"]) == ("margin", -500.0, 1000.0, 31.47)
+    assert snap["positions"] == [                        # closed positions dropped, shorts negative
+        {"symbol": "AAA", "quantity": 10.5, "average_buy_price": 100.0, "maintenance_ratio": 0.45},
+        {"symbol": "CCC", "quantity": -2.0, "average_buy_price": 50.0, "maintenance_ratio": None}]
+    assert asked == ["AAA", "CCC"] and snap["as_of"].startswith("2026-09-28T15:00")
+    handlers.account_snapshot({})                        # a rerun overwrites it: no history
+    assert pipeline["deps"].lake.keys("account/") == ["account/latest.json"]
+
+
+def test_account_snapshot_fails_rather_than_guess_a_ratio(pipeline, monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(method, url, headers, body):
+        return 403, {}, b"forbidden"
+
+    monkeypatch.setattr(handlers, "deps_factory", lambda: dataclasses.replace(pipeline["deps"], http=refused))
+    with pytest.raises(net.HttpError):
+        handlers.account_snapshot({})
+    assert pipeline["deps"].lake.keys("account/") == []
 
 
 # ---------------------------------------------------------------------- #

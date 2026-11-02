@@ -72,7 +72,7 @@ resource "google_storage_transfer_job" "s3_mirror" {
       bucket_name = google_storage_bucket.mirror.name
     }
     object_conditions {
-      include_prefixes = concat([for t in keys(local.tables) : "${t}/"], ["history/"])
+      include_prefixes = concat([for t in keys(local.tables) : "${t}/"], ["history/", "account/"])
     }
     transfer_options {
       overwrite_when = "DIFFERENT"

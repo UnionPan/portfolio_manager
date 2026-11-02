@@ -18,6 +18,8 @@ EventBridge Scheduler (America/New_York)
   06:45 Tue-Sat        insider_trades  SEC Form 4 filings of the past week (append-only)
   07:15 Tue-Sat        short_interest  FINRA short interest, the last 120 days refetched
   18:15 weekdays       analyst_ratings ratings and price targets, a daily snapshot (Robinhood)
+  Mon 07:00            account_snapshot the account's positions, cash and maintenance ratios for the
+                                       weekly risk check (overwritten, no history)
           |
           v
 S3  s3://pm-data-<account>-<region>/          Glue catalog pm_lake (partition projection)
@@ -32,6 +34,7 @@ S3  s3://pm-data-<account>-<region>/          Glue catalog pm_lake (partition pr
       insider_trades/insider_trades.parquet
       short_interest/short_interest.parquet
       analyst_ratings/dt=YYYY-MM-DD/analyst_ratings.parquet
+      account/latest.json                     (not a table: one file, overwritten; docs/risk.md)
           |
           v
 Laptop: core/store.py   store.sql(...) -> Athena      store.sync() + store.duck() -> DuckDB
