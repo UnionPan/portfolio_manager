@@ -13,9 +13,16 @@ function when(iso: string): string {
     : `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${time}`;
 }
 
+/** Extended trading before the 9:30 open is pre-market; after the 16:00 close, after hours (New York time). */
+function extendedSession(iso: string): string {
+  const hm = new Date(iso).toLocaleTimeString("en-GB", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false });
+  return hm < "09:30" ? "pre-market" : "after hours";
+}
+
 /** Which prices the account value uses, as the Robinhood app would show them. */
 function pricedLine(h: Holdings): string {
-  if (h.price_source === "extended" && h.priced_at) return `positions + cash · after hours, ${when(h.priced_at)}`;
+  if (h.price_source === "extended" && h.priced_at) return `positions + cash · ${extendedSession(h.priced_at)}, ${when(h.priced_at)}`;
+  if (h.price_source === "overnight" && h.priced_at) return `positions + cash · overnight, ${when(h.priced_at)}`;
   if (h.price_source === "live" && h.priced_at) return `positions + cash · live, ${when(h.priced_at)}`;
   const day = h.prices_date
     ? new Date(`${h.prices_date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" })

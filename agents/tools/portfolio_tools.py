@@ -174,7 +174,7 @@ LiveQuotes = Callable[[list[str]], dict[str, Any]]   # ticker -> core.broker.Liv
 
 
 def _live_prices(snap: dict[str, Any], live_quotes: LiveQuotes | None) -> dict[str, Any]:
-    """The book priced as the Robinhood app shows it (latest trade, after hours included, and
+    """The book priced as the Robinhood app shows it (latest trade, extended and overnight hours included, and
     today's move from Robinhood's previous close), or at the last daily close when there are no
     live quotes. Only for display: the risk tools stay on daily closes."""
     port: Portfolio = snap["portfolio"]
@@ -189,9 +189,10 @@ def _live_prices(snap: dict[str, Any], live_quotes: LiveQuotes | None) -> dict[s
         return closes
     prices = {**snap["prices"], **{t: q.price for t, q in quotes.items()}}
     prev = {**snap["prev_prices"], **{t: q.previous_close for t, q in quotes.items() if q.previous_close}}
-    extended = any(q.session == "extended" for q in quotes.values())
+    sessions = {q.session for q in quotes.values()}
+    source = next((s for s in ("overnight", "extended") if s in sessions), "live")
     stamps = [q.at for q in quotes.values() if q.at]
-    return {"prices": prices, "prev": prev, "source": "extended" if extended else "live",
+    return {"prices": prices, "prev": prev, "source": source,
             "at": max(stamps) if stamps else None, "note": None}
 
 
@@ -214,7 +215,7 @@ def _make_tools(positions_path: Path, proposal_dir: Path,
         return {
             "as_of": str(port.as_of),
             "prices_date": snap["prices_date"],
-            "price_source": live["source"],      # live, extended (pre/after hours) or close
+            "price_source": live["source"],      # live, extended (pre/after hours), overnight or close
             "priced_at": live["at"],             # the newest live quote's time (UTC); None at the close
             "price_note": live["note"],
             "day_change": {k: _round(v, 2) for k, v in day.items()},   # $ per position since the prior close

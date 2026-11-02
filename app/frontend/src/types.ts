@@ -13,7 +13,7 @@ export interface Holdings {
   themes?: Record<string, string>;          // curated theme (docs/themes.md), what the pie groups by
   day_pnl: number | null;
   prices_date: string | null;               // the last daily close available
-  price_source?: "live" | "extended" | "close";   // latest trade (session / pre- or after hours) or that close
+  price_source?: "live" | "extended" | "overnight" | "close";   // latest trade (session / pre- or after hours / 24 Hour Market) or that close
   priced_at?: string | null;                // the newest live quote's time (UTC); null at the close
   price_note?: string | null;               // why live prices weren't used
   missing_prices: string[];

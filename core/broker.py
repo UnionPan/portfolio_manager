@@ -90,6 +90,9 @@ def fifo_average_price(fills: Iterable[tuple[float, float]], shares: float) -> f
 
 
 NEW_YORK = ZoneInfo("America/New_York")
+# bounds=24_5 adds the 24 Hour Market (20:00-04:00 New York, Sunday to Friday) to the quotes;
+# robin_stocks' get_quotes leaves it out, so its last trade would stop at 20:00.
+_QUOTES_URL = "https://api.robinhood.com/marketdata/quotes/"
 
 
 def regular_session_open(now: datetime) -> bool:
@@ -99,19 +102,25 @@ def regular_session_open(now: datetime) -> bool:
     return local.weekday() < 5 and time(9, 30) <= local.time() < time(16, 0)
 
 
+def overnight(at: str) -> bool:
+    """Whether a trade time (ISO 8601) falls in the 24 Hour Market, 20:00-04:00 New York."""
+    local = datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone(NEW_YORK).time()
+    return local >= time(20, 0) or local < time(4, 0)
+
+
 @dataclass(frozen=True)
 class LiveQuote:
     """The latest price as the Robinhood app shows it: the regular session's last trade while it
-    is open, otherwise the newest pre- or after-hours trade when there is one."""
+    is open, otherwise the newest pre-market, after-hours or overnight trade when there is one."""
 
     price: float
     previous_close: float | None    # the reference for today's move, as Robinhood keeps it
-    session: str                    # "regular" or "extended"
+    session: str                    # "regular", "extended" (pre-market, after hours) or "overnight"
     at: str | None                  # when Robinhood last updated the quote (UTC, ISO 8601)
 
 
 def live_quote(q: dict[str, Any], now: datetime) -> LiveQuote | None:
-    """A robin_stocks quote as a LiveQuote (None without a usable price)."""
+    """A Robinhood quote as a LiveQuote (None without a usable price)."""
     def num(key: str) -> float | None:
         try:
             v = float(q.get(key) or 0)
@@ -123,8 +132,9 @@ def live_quote(q: dict[str, Any], now: datetime) -> LiveQuote | None:
     price = extended or num("last_trade_price")
     if price is None:
         return None
-    return LiveQuote(price, num("adjusted_previous_close") or num("previous_close"),
-                     "extended" if extended else "regular", q.get("updated_at"))
+    traded = q.get("venue_last_non_reg_trade_time")
+    session = "regular" if not extended else "overnight" if traded and overnight(traded) else "extended"
+    return LiveQuote(price, num("adjusted_previous_close") or num("previous_close"), session, q.get("updated_at"))
 
 
 class RobinhoodClient:
@@ -273,12 +283,15 @@ class RobinhoodClient:
         return dict(self._rh.load_portfolio_profile() or {})
 
     def latest_quotes(self, tickers: list[str], now: datetime | None = None) -> dict[str, LiveQuote]:
-        """Live prices for display (the account value as the Robinhood app shows it), after hours
-        included. Read-only; symbols without a usable quote are left out."""
+        """Live prices for display (the account value as the Robinhood app shows it), extended
+        and overnight trading included. Read-only; symbols without a usable quote are left out."""
+        if not tickers:
+            return {}
         self.login()
         now = now or datetime.now(UTC)
         out = {}
-        for q in self._rh.stocks.get_quotes(list(tickers)) or []:
+        payload = {"symbols": ",".join(t.upper() for t in tickers), "bounds": "24_5"}
+        for q in self._rh.helper.request_get(_QUOTES_URL, "results", payload) or []:
             if q and (lq := live_quote(q, now)) is not None:
                 out[str(q["symbol"]).upper()] = lq
         return out

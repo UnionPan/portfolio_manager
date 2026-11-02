@@ -413,13 +413,31 @@ def test_live_quote_uses_after_hours_trades_only_outside_the_session() -> None:
     assert live_quote({"last_trade_price": "0"}, datetime(2026, 10, 14, 23, 30, tzinfo=UTC)) is None
 
 
+def test_live_quote_names_the_24_hour_market() -> None:
+    """Sunday 21:36 New York: the overnight trade is the price, and Friday's close the reference."""
+    from datetime import UTC, datetime
+
+    from core.broker import live_quote, overnight
+    q = {"last_trade_price": "1149.50", "last_extended_hours_trade_price": "1180.00", "adjusted_previous_close": "1150.89",
+         "venue_last_non_reg_trade_time": "2026-11-02T02:36:40.006Z", "updated_at": "2026-11-02T02:36:40Z"}
+    got = live_quote(q, datetime(2026, 11, 2, 2, 37, tzinfo=UTC))
+    assert (got.price, got.previous_close, got.session) == (1180.00, 1150.89, "overnight")
+    friday = live_quote({**q, "venue_last_non_reg_trade_time": "2026-10-30T23:59:57Z"}, datetime(2026, 10, 31, 15, tzinfo=UTC))
+    assert friday.session == "extended"                                          # 19:59 Friday: after hours
+    edges = ("2026-11-02T00:59:00Z", "2026-11-02T01:00:00Z", "2026-11-02T08:59:00Z", "2026-11-02T09:00:00Z")   # EST
+    assert [overnight(t) for t in edges] == [False, True, True, False]
+
+
 def test_latest_quotes_read_robinhood_quotes(fake_rh: MagicMock) -> None:
     from datetime import UTC, datetime
 
-    fake_rh.stocks.get_quotes.return_value = [
+    fake_rh.helper.request_get.return_value = [
         {"symbol": "goog", "last_trade_price": "343.73", "last_extended_hours_trade_price": "342.03",
          "previous_close": "349.52", "updated_at": "2026-10-14T23:26:45Z"}, None]
     client = RobinhoodClient()
     client._logged_in = True
-    got = client.latest_quotes(["GOOG", "ZZZ"], now=datetime(2026, 10, 14, 23, 30, tzinfo=UTC))
+    got = client.latest_quotes(["goog", "ZZZ"], now=datetime(2026, 10, 14, 23, 30, tzinfo=UTC))
     assert list(got) == ["GOOG"] and got["GOOG"].price == 342.03
+    payload = fake_rh.helper.request_get.call_args.args[2]
+    assert payload == {"symbols": "GOOG,ZZZ", "bounds": "24_5"}                  # overnight trades included
+    assert client.latest_quotes([]) == {}

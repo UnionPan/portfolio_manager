@@ -110,6 +110,8 @@ def test_load_portfolio_prices_the_book_as_robinhood_shows_it(tmp_path: Path, sy
     assert out["day_change"]["AAPL"] == pytest.approx(100 * (200.0 - 190.0))
     assert out["day_change"]["MSFT"] == pytest.approx(50 * (400.0 - 410.0))
     assert (out["price_source"], out["priced_at"], out["price_note"]) == ("extended", "2026-10-14T23:26:45Z", None)
+    quotes["AAPL"] = LiveQuote(200.0, 190.0, "overnight", "2026-10-15T02:36:40Z")   # one overnight trade names the book's source
+    assert tools["load_portfolio"]()["price_source"] == "overnight"
 
 
 def test_load_portfolio_falls_back_to_the_close_without_live_quotes(tmp_path: Path, synthetic_market: None) -> None:
