@@ -63,3 +63,13 @@ META is a social network by revenue but sits with the other diversified platform
 
 The models keep FactSet's sectors (the HAR model's sector pooling, the engine's sector risk factor) unless themes forecast better out of sample.
 Themes were assigned in October 2026 with today's knowledge of which businesses grew, so an in-sample improvement from them would partly be hindsight.
+
+They did not forecast better.
+In October 2026 the HAR model was refit with themes in place of sectors, on the same walk-forward rows (evaluation from 2020, horizons 1 to 21 sessions), and compared by QLIKE with a Diebold-Mariano test:
+
+| Pooling | Mean loss, themes minus sectors | One-sided p (themes better) |
+|---|---|---|
+| One fit per group | +0.0011 | 0.62 |
+| Per stock, shrunk to the group | +0.0023 | 0.89 |
+
+Themes were slightly worse under both poolings, so the models stay on FactSet's sectors.
