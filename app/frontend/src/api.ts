@@ -12,6 +12,10 @@ import type {
   FrontierParams,
   BookRisk,
   Holdings,
+  OptionsPositions,
+  OptionsResearch,
+  OptionsScreen,
+  OptionsSymbols,
   PositionsSync,
   RiskSummary,
   VolOverview,
@@ -39,6 +43,9 @@ export const DEMO_MODE = import.meta.env.VITE_DEMO === "1";
 function demo<T>(data: T): Promise<T> {
   return new Promise((resolve) => setTimeout(() => resolve(data), 150));
 }
+
+// The Options fixtures are a 120 KB simulated market: a separate chunk, fetched by the demo build only
+const optionsDemo = () => import("./demo/optionsFixtures");
 
 const STALE_API = "the API server doesn't have this yet: restart it so it matches the page (portfolio-manager start)";
 
@@ -105,4 +112,15 @@ export const api = {
     DEMO_MODE ? demo(demoEngineDecision(spec)) : postJSON<EngineDecision>("/api/engine/decide", spec),
   engineRefresh: () =>
     DEMO_MODE ? demo({ ok: true }) : postJSON<{ ok: boolean }>("/api/engine/refresh", {}),
+  optionsSymbols: () =>
+    DEMO_MODE ? optionsDemo().then((d) => demo(d.demoOptionsSymbols)) : getJSON<OptionsSymbols>("/api/options/symbols"),
+  optionsScreen: (symbol: string) =>
+    DEMO_MODE ? optionsDemo().then((d) => demo(d.demoOptionsScreen(symbol)))
+      : getJSON<OptionsScreen>(`/api/options/screen/${encodeURIComponent(symbol)}`),
+  optionsPositions: () =>
+    DEMO_MODE ? optionsDemo().then((d) => demo(d.demoOptionsPositions)) : getJSON<OptionsPositions>("/api/options/positions"),
+  optionsResearch: () =>
+    DEMO_MODE ? optionsDemo().then((d) => demo(d.demoOptionsResearch)) : getJSON<OptionsResearch>("/api/options/research"),
+  optionsRefresh: () =>
+    DEMO_MODE ? demo({ ok: true }) : postJSON<{ ok: boolean }>("/api/options/refresh", {}),
 };

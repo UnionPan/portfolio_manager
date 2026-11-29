@@ -4,16 +4,18 @@ import { api, DEMO_MODE } from "./api";
 import AgentTab from "./components/AgentTab";
 import ConsoleDrawer from "./components/ConsoleDrawer";
 import OptimizerTab from "./components/OptimizerTab";
+import OptionsTab from "./components/OptionsTab";
 import ErrorBoundary, { CardBoundary } from "./components/ErrorBoundary";
 import Overview from "./components/Overview";
 import Tape from "./components/Tape";
 import VolTab from "./components/VolTab";
 
-type Section = "overview" | "volatility" | "optimizer" | "research" | "rebalance";
+type Section = "overview" | "volatility" | "options" | "optimizer" | "research" | "rebalance";
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "volatility", label: "Volatility" },
+  { id: "options", label: "Options" },
   { id: "optimizer", label: "Optimizer" },
   { id: "research", label: "Research" },
   { id: "rebalance", label: "Rebalance" },
@@ -99,6 +101,7 @@ export default function App() {
         <Overview version={positionsVersion} onSynced={() => setPositionsVersion((v) => v + 1)} />
       )}
       {section === "volatility" && <CardBoundary title="Volatility"><VolTab /></CardBoundary>}
+      {section === "options" && <CardBoundary title="Options"><OptionsTab /></CardBoundary>}
       {section === "optimizer" && <CardBoundary title="Optimizer"><OptimizerTab /></CardBoundary>}
       {section === "research" && (
         <AgentTab

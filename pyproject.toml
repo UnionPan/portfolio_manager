@@ -117,6 +117,11 @@ ignore = ["E501"]  # let the formatter handle line length
 "tests/test_black_litterman.py" = ["N806"]  # P, Q pick-matrix names
 "tests/test_online.py" = ["RUF002"]         # × in explanatory docstrings
 "tests/test_fundamentals.py" = ["N812"]  # `import fundamentals as F` convention
+# option pricing's spot, strike, expiry and forward: S, K, T, F (and S_T at expiry)
+"core/options/*.py" = ["N803", "N806"]
+"scripts/options_demo_fixtures.py" = ["N803", "N806"]
+"tests/test_options_*.py" = ["N803", "N806"]
+"tests/conftest.py" = ["N803", "N806"]
 
 [tool.ruff.format]
 quote-style = "double"

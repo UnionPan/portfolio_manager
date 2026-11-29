@@ -250,3 +250,152 @@ export interface EngineDecision {
   };
   loaded_at: string;
 }
+
+// ---- Options tab (app/backend/options.py, core/options) ---------------------------------------- //
+
+export interface OptionsSymbols {
+  symbols: string[];            // SPY, QQQ, then every underlying with a saved chain
+  indexed: string[];            // underlyings with an implied-vol index (VIX, VXN): forecast by HAR-IV
+}
+
+export interface OptionLeg {
+  kind: "call" | "put";
+  side: "buy" | "sell";
+  strike: number;
+  bid: number;
+  ask: number;
+  mark: number;
+  iv: number;                   // the leg's implied vol, a fraction
+  delta: number;                // per share
+}
+
+/** One library strategy built from today's listed strikes. Money is per one contract of each leg. */
+export interface OptionStrategy {
+  name: string;
+  label: string;
+  family: "short vol" | "long vol" | "directional" | "hedge";
+  view: string;
+  legs: OptionLeg[];
+  credit: boolean;              // opens for a credit (at mid)
+  premium: number;              // the credit or debit at mid, $
+  spread: number;               // half the bid-ask spread over every leg: the cost to open, $
+  max_profit: number | null;    // null = unbounded
+  max_loss: number | null;      // null = unbounded
+  breakevens: number[];
+  capital: number;              // what the position ties up, the denominator of its return
+  return_on_capital: number | null;   // a credit's best case, as a share of capital
+  pop: number;                  // the forecast's probability of a profit at expiry, after the spread
+  tail_5: number;               // mean return on capital in the forecast's worst 5% of outcomes
+  delta: number;
+  gamma: number;
+  theta: number;                // $ per day
+  vega: number;                 // $ per vol point
+  paused: boolean;              // collects premium while the shock detector is on
+  pnl: number[];                // P&L at expiry over OptionsScreen.prices, $
+  backtest: {
+    sharpe: number | null;
+    sharpe_gated: number | null;
+    dd_vol: number | null;
+    dd_vol_gated: number | null;
+    win_rate: number;
+    gated: boolean;
+  } | null;
+}
+
+export interface OptionsScreen {
+  symbol: string;
+  quoted_at: string;            // New York time of the newest quote
+  source: string;               // "live" or "snapshot YYYY-MM-DD"
+  live_error: string | null;    // why live quotes weren't used
+  backtested: boolean;          // in the research backtest (SPY, QQQ); other rows carry no evidence
+  gate: {                       // what the shock gate did in that backtest, over its premium sellers
+    symbols: string[];
+    strategies: number;
+    sharpe_gain: [number, number];
+    drawdown_cut: [number, number];
+  } | null;
+  spot: number;
+  expiration: string;
+  days: number;
+  sessions: number;
+  forward: number;
+  rate: number;
+  atm_iv: number;
+  forecast_vol: number;         // annualized, over the sessions to expiry
+  model: string;                // "har_iv", "har" or "champion"
+  forecast_date: string;
+  iv_index: number | null;
+  cusum: number;
+  alarm: boolean;
+  shock_threshold: number;
+  smile: { strike: number[]; iv: number[]; fit_strike: number[]; fit_iv: number[] };
+  prices: number[];             // the grid of expiry prices behind every pnl
+  density: number[];            // the forecast's probability of each grid price
+  strategies: OptionStrategy[];
+}
+
+export interface OptionPosition {
+  symbol: string;
+  expiration: string;
+  strike: number;
+  kind: "call" | "put";
+  quantity: number;             // contracts; negative = short
+  days: number;
+  average_price: number;        // per share
+  mark: number;
+  pnl: number;                  // $ since opening
+  iv: number;
+  delta: number;                // share-equivalents
+  p_itm: number | null;         // the forecast's probability of finishing in the money
+  spot: number | null;
+  assignment: number | null;    // $ of stock a short put would buy
+  alarm: boolean | null;        // the underlying's shock detector
+}
+
+export interface OptionsPositions {
+  positions: OptionPosition[];
+  as_of: string;
+}
+
+export interface BacktestStats {
+  ann_return: number;
+  ann_vol: number;
+  sharpe: number | null;
+  max_drawdown: number;
+  dd_vol: number | null;
+  worst_month: number;
+  cvar_vol: number | null;
+  [window: string]: number | null;   // each stress window's P&L, in units of the annual vol
+}
+
+export interface OptionsResearch {
+  generated_at: string;
+  data_date: string;
+  start: string;
+  symbols: string[];
+  forecast: {
+    horizon: number;
+    start: string;
+    models: { name: string; label: string; qlike: number; qlike_shock: number; dm_p: number | null;
+              windows: Record<string, number | null> }[];
+    errors: { n: number; sd: number; skew: number; kurtosis: number };
+  };
+  detector: {
+    threshold: number;
+    windows: ({ window: string; start: string; end: string } & Record<string, unknown>)[];
+    symbols: Record<string, { alarm_share: number; alarms: number; false_alarms_per_year: number }>;
+  };
+  strategies: {
+    name: string; label: string; family: string; view: string; gated_by_shock: boolean;
+    static: BacktestStats; gated: BacktestStats; gap: { sharpe_gap: number; p_not_better: number } | null;
+    trades: number; win_rate: number; pop_forecast: number; mean_return: number; worst_trade: number; tail_5: number;
+  }[];
+  curves: { dates: string[]; series: Record<string, (number | null)[]> };
+}
+
+export interface DetectorHit {
+  first_alarm: string | null;
+  sessions_after_start: number | null;
+  drawdown_at_alarm: number | null;
+  max_drawdown: number;
+}

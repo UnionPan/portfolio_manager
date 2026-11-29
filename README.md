@@ -91,6 +91,7 @@ Capabilities (which keys unlock which features):
 | [Roadmap & build log](docs/roadmap.md) | how it was built, and what's next |
 | [Backtest write-up](docs/backtest.md) | online-learning vs Markowitz methodology |
 | [Market-data pipeline](docs/data-pipeline.md) | the AWS data lake: 1-minute bars, quotes, FRED vintages; deploy, costs, querying |
+| [Options](docs/options.md) | stylized option strategies under the vol forecast, the shock gate, and the research behind both |
 | [CHANGELOG](CHANGELOG.md) | released changes (SemVer) |
 | [Contributing](CONTRIBUTING.md) | conventions, gates, and the hard contract |
 

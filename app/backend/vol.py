@@ -232,6 +232,22 @@ def ticker(f: Frames, symbol: str, horizon: int = cv.DEFAULT_HORIZON) -> dict[st
     }
 
 
+def champion_variance(data: VolData, horizon: int = 21) -> Callable[[str], float | None]:
+    """symbol -> the served champion's forecast variance over the next `horizon` sessions at the
+    latest session, or None (not served, not in the universe, or the data not loadable)."""
+    def get(symbol: str) -> float | None:
+        try:
+            f = data.frames().forecasts
+        except Exception:
+            return None
+        champ = mon.champion_variant(f) if len(f) else None
+        rows = f[(f["symbol"] == symbol) & (f["horizon"] == horizon) & (f["variant"] == champ)]
+        rows = rows[rows["forecast_var"].notna()]
+        return float(rows.sort_values("as_of")["forecast_var"].iloc[-1]) if len(rows) else None
+
+    return get
+
+
 def register(app: FastAPI, data: VolData, weights: Callable[[], dict[str, float]]) -> None:
     def safe_weights() -> dict[str, float]:
         try:

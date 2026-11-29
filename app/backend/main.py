@@ -2,7 +2,8 @@
 
 `create_app(...)` wires the data endpoints (holdings / risk) to the
 portfolio toolbox functions, the Volatility tab to the vol pipeline's outputs
-(app/backend/vol.py), the Optimizer tab and the frontier to the portfolio engine
+(app/backend/vol.py), the Options tab to today's chains and the options research
+(app/backend/options.py), the Optimizer tab and the frontier to the portfolio engine
 (app/backend/engine.py, frontier.py), keeps positions.csv synced from Robinhood
 (app/backend/positions_sync.py), serves the generated memos and proposals as files,
 and exposes the research / portfolio agents behind POST endpoints. The LLM call
@@ -27,6 +28,7 @@ from pydantic import BaseModel
 
 from agents.tools.portfolio_tools import _make_tools
 from app.backend import engine as engine_tab
+from app.backend import options as options_tab
 from app.backend import vol
 from app.backend.positions_sync import PositionsSync
 from app.backend.serving import ModelServer
@@ -75,6 +77,7 @@ def create_app(
     vol_data: vol.VolData | None = None,
     engine_data: engine_tab.EngineData | None = None,
     positions_sync: PositionsSync | None = None,
+    options_data: options_tab.OptionsData | None = None,
 ) -> FastAPI:
     positions_path = Path(positions_path)
     memo_dir = Path(memo_dir)
@@ -127,7 +130,12 @@ def create_app(
 
     # one model server for every tab: each @champion is loaded once (app/backend/serving.py)
     server = ModelServer() if vol_data is None or engine_data is None else None
-    vol.register(app, vol_data or vol.VolData(vol.ServedSource(server)), lambda: tools["load_portfolio"]()["weights"])
+    vol_data = vol_data or vol.VolData(vol.ServedSource(server))
+    vol.register(app, vol_data, lambda: tools["load_portfolio"]()["weights"])
+
+    # ---- Options (chains scored under the vol forecast, read-only) -- #
+
+    options_tab.register(app, options_data or options_tab.OptionsData(champion=vol.champion_variance(vol_data)))
 
     # ---- Optimizer (the portfolio engine on the current book) ------- #
 

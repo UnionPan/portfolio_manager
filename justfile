@@ -55,6 +55,14 @@ check:
     .venv/bin/python -m pytest
     npm --prefix app/frontend run --silent typecheck
 
+# save today's option chains from Robinhood (read-only token), for the Options tab and the research
+options-snapshot *symbols="SPY QQQ": _aws-signed-in
+    .venv/bin/python -m core.options.chain {{ symbols }}
+
+# rerun the options research (docs/options.md) on the lake and the latest saved SPY and QQQ chains
+options-research:
+    .venv/bin/python -m core.options.research
+
 # health of both clouds and the lake (read-only)
 status:
     #!/usr/bin/env zsh

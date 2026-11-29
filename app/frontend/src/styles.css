@@ -484,3 +484,56 @@ button.link { background: none; border: none; padding: 0; color: var(--rust); cu
   margin-left: 8px; font-size: 9.5px; letter-spacing: 0.5px; text-transform: uppercase;
   color: var(--red); border: 1px solid var(--red); border-radius: 2px; padding: 0 4px;
 }
+
+/* ---- Options tab ---------------------------------------------------- */
+
+.ox-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 12px; }
+.ox-head .label { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.7px; }
+.ox-head .ox-views { margin-left: auto; }
+
+.ox-summary { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.ox-summary .metric .value { font-size: 18px; }
+.ox-summary .metric .sub { color: var(--muted); font-size: 11px; margin-top: 4px; font-family: var(--font-mono); }
+
+.ox-verdict { margin: 0 0 16px; color: var(--ink); line-height: 1.5; }
+.ox-verdict.alarm { border-left-color: var(--rust); background: rgba(164,80,43,0.07); }
+
+.ox-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1060px) { .ox-grid { grid-template-columns: 1fr; } }
+
+.ox-table-wrap { max-height: none; }
+.ox-table td { vertical-align: top; }
+.ox-table tbody tr.paused td { color: var(--muted); }
+.ox-table tbody tr.paused td.pos { color: var(--muted); }
+.ox-name { font-family: var(--font-body); font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+.ox-strikes { color: var(--muted); font-size: 11px; margin-top: 2px; white-space: nowrap; }
+
+.ox-detail h2 { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.ox-detail .vol-name { color: var(--muted); font-weight: 400; letter-spacing: 0.4px; text-transform: none; font-family: var(--font-body); font-size: 12.5px; }
+.ox-legs { font-size: 12px; margin-bottom: 12px; }
+.ox-legs th, .ox-legs td { padding: 4px 8px; }
+.ox-legs td:first-child { text-transform: uppercase; font-size: 11px; letter-spacing: 0.5px; }
+.ox-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 14px; margin: 0 0 12px; }
+@media (max-width: 1240px) { .ox-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ox-facts div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ox-facts dt { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.7px; white-space: nowrap; }
+.ox-facts dd { margin: 0; font-family: var(--font-mono); font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ox-facts dd span { display: block; color: var(--muted); font-weight: 400; font-size: 11px; margin-top: 1px; }
+
+.ox-smile .chart-terminal, .ox-curve { margin-top: 4px; }
+.ox-held { font-size: 12px; }
+.ox-held th, .ox-held td { padding: 5px 8px; white-space: nowrap; }
+.ox-held tbody tr { cursor: pointer; }
+
+.ox-text { font-size: 12.5px; color: var(--muted); margin: 0 0 10px; line-height: 1.5; max-width: 980px; }
+.ox-scroll { overflow-x: auto; }
+.ox-research { font-size: 12px; }
+.ox-research th, .ox-research td { padding: 5px 8px; white-space: nowrap; }
+.ox-research td.strong { font-weight: 700; }
+.ox-research thead th { vertical-align: bottom; }
+.ox-research th .ox-sub { display: block; color: var(--muted); font-weight: 400; }
+.ox-table td.strong, .ox-held td.strong { font-weight: 600; }
+.ox-bt tbody tr { cursor: pointer; }
+.ox-bt tbody tr.selected { background: rgba(187,138,35,0.22); }
+.ox-curve { margin-top: 14px; }
+.ox-footer { color: var(--muted); font-size: 11.5px; font-family: var(--font-mono); text-align: right; margin: 0; }
