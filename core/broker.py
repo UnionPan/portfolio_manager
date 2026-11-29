@@ -416,9 +416,14 @@ class RobinhoodClient:
 
         Both figures come at the same prices, so the result doesn't depend on when it runs. Mixing
         the profile's total with prices from elsewhere put the after-hours move into cash.
+
+        The extended-hours pair goes first: Robinhood fills it outside regular hours, and there it is
+        the later snapshot. The regular pair stays at the close, so a sale after the close would be
+        missing from that pair's cash while the holdings no longer have the shares (2026-11-29:
+        $11,856 of cash missing). In regular hours the extended pair is empty and the regular one is live.
         Falls back to the account profile's `cash` if the portfolio profile lacks the figures."""
         prof = self.get_portfolio_profile()
-        for equity_key, value_key in (("equity", "market_value"), ("extended_hours_equity", "extended_hours_market_value")):
+        for equity_key, value_key in (("extended_hours_equity", "extended_hours_market_value"), ("equity", "market_value")):
             try:
                 return float(prof[equity_key]) - float(prof[value_key])
             except (KeyError, TypeError, ValueError):

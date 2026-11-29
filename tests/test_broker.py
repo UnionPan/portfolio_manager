@@ -347,6 +347,24 @@ def test_cash_does_not_move_with_after_hours_prices(fake_rh: MagicMock, tmp_path
     assert Portfolio.from_csv(tmp_path / "positions.csv").cash == pytest.approx(true_cash)
 
 
+def test_cash_counts_a_sale_made_after_the_close(fake_rh: MagicMock, tmp_path: Path) -> None:
+    """The profile's regular pair stays at the close; a sale after hours is only in the extended
+    pair. The holdings no longer have the shares, so the cash has to hold the proceeds
+    (2026-11-29: the regular pair left $11,856 out, and the account value with it)."""
+    fake_rh.build_holdings.return_value = _sample_holdings()      # after the sale
+    cash_at_close, proceeds = 12_000.0, 11_000.0
+    mv_at_close, mv_now = 36_000.0, 25_000.0                       # the shares sold are gone from the holdings
+    fake_rh.load_portfolio_profile.return_value = {
+        "equity": f"{mv_at_close + cash_at_close:.2f}", "market_value": f"{mv_at_close:.2f}",
+        "extended_hours_equity": f"{mv_now + cash_at_close + proceeds:.2f}",
+        "extended_hours_market_value": f"{mv_now:.2f}"}
+    client = RobinhoodClient()
+    client._logged_in = True
+    assert client.reconciled_cash() == pytest.approx(cash_at_close + proceeds)
+    client.refresh_positions_csv(path=tmp_path / "positions.csv")
+    assert Portfolio.from_csv(tmp_path / "positions.csv").cash == pytest.approx(cash_at_close + proceeds)
+
+
 def test_cash_falls_back_to_the_account_field_without_a_portfolio_profile(fake_rh: MagicMock) -> None:
     fake_rh.load_portfolio_profile.return_value = {}
     fake_rh.load_account_profile.return_value = {"cash": "-250.00"}
