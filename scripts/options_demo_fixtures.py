@@ -67,11 +67,14 @@ def simulate(rng: np.random.Generator) -> tuple[pd.DataFrame, pd.DataFrame]:
     return pd.concat(bars, ignore_index=True), pd.DataFrame(implied)
 
 
+EXPIRIES = ("2026-12-04", "2026-12-24", "2027-01-15")     # a week, a month (the default) and seven weeks out
+
+
 def chain(symbol: str, S: float, atm: float, rate: float, quoted: dt.datetime) -> pd.DataFrame:
     shape = sm.Smile(atm, -0.28, 0.01)
     q = bt.DIVIDEND[symbol]
     rows = []
-    for expiration in ("2026-12-24", "2026-12-31"):
+    for expiration in EXPIRIES:
         T = (dt.date.fromisoformat(expiration) - quoted.date()).days / 365
         F = float(px.forward(S, T, rate, q))
         for K in np.arange(round(S * 0.6 / 5) * 5, S * 1.3, 5.0):
@@ -104,20 +107,16 @@ def main(seed: int = SEED) -> None:
     cals = {s: bt.Calibration(sm.Smile(0.18, -0.28, 0.01), 0.85, 0.0, 0.012, "2026-11-27") for s in SYMBOLS}
     research = rs.compute(daily, implied, cals)
     quoted = dt.datetime(2026, 11, 27, 18, 0, tzinfo=dt.UTC)
-    screens, contexts = {}, {}
+    screens, defaults, contexts = {}, {}, {}
     for symbol, (_, _, series) in SYMBOLS.items():
         ctx = sc.context(daily, implied, symbol)
         contexts[symbol] = ctx
         atm = 0.85 * float(implied[series].iloc[-1]) / 100
-        out = sc.screen(chain(symbol, ctx.close, atm, rate, quoted), ctx, rate=rate)
-        evidence = {s["name"]: s for s in research["strategies"]}
-        for row in out["strategies"]:
-            ev = evidence[row["name"]]
-            row["backtest"] = {"sharpe": ev["static"]["sharpe"], "sharpe_gated": ev["gated"]["sharpe"],
-                               "dd_vol": ev["static"]["dd_vol"], "dd_vol_gated": ev["gated"]["dd_vol"],
-                               "win_rate": ev["win_rate"], "gated": ev["gated_by_shock"]}
-        screens[symbol] = rs.clean({**out, "backtested": True, "gate": rs.gate_summary(research),
-                                    "source": "snapshot 2026-11-27", "live_error": None})
+        quotes = chain(symbol, ctx.close, atm, rate, quoted)
+        for expiration in EXPIRIES:
+            out = rs.with_evidence(sc.screen(quotes, ctx, rate=rate, expiration=expiration), research)
+            screens[f"{symbol} {expiration}"] = rs.clean({**out, "source": "snapshot 2026-11-27", "live_error": None})
+        defaults[symbol] = sc.default_expiry(list(EXPIRIES), quoted.date())
     S, K, T, iv = contexts["QQQ"].close, round(contexts["QQQ"].close * 0.9 / 5) * 5.0, 112 / 365, 0.27
     mark = float(px.price(px.PUT, S, K, T, rate, 0.0, iv))
     held = pd.DataFrame([{"symbol": "QQQ", "expiration": "2027-03-19", "strike": K, "kind": px.PUT, "quantity": -2.0,
@@ -125,8 +124,10 @@ def main(seed: int = SEED) -> None:
                           "delta": float(px.delta(px.PUT, S, K, T, rate, 0.0, iv))}])
     positions = rs.clean({"positions": sc.positions(held, contexts, rate=rate, today=dt.date(2026, 11, 27)),
                           "as_of": quoted.isoformat()})
-    OUT.write_text(json.dumps({"symbols": {"symbols": list(SYMBOLS), "indexed": list(SYMBOLS)},
-                               "screens": screens, "positions": positions, "research": research},
+    universe = [{"symbol": "QQQ", "name": "Nasdaq-100 (simulated)", "theme": None},
+                {"symbol": "SPY", "name": "S&P 500 (simulated)", "theme": None}]
+    OUT.write_text(json.dumps({"symbols": {"symbols": list(SYMBOLS), "indexed": list(SYMBOLS), "universe": universe},
+                               "screens": screens, "defaults": defaults, "positions": positions, "research": research},
                               separators=(",", ":")))
     print(f"wrote {OUT.relative_to(OUT.parents[4])} ({OUT.stat().st_size // 1024} KB)")
 

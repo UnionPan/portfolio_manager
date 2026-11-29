@@ -1,8 +1,8 @@
 // Shared labels and number formats for the Options tab.
 
-/** Dollars with a true minus sign; "unbounded" for null (an undefined-risk leg). */
+/** Dollars with a true minus sign; "unlimited" for null (undefined risk or reward). */
 export function dollars(x: number | null | undefined, digits = 0): string {
-  if (x == null) return "unbounded";
+  if (x == null) return "unlimited";
   const s = Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
   return `${x < 0 ? "−" : ""}$${s}`;
 }

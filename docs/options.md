@@ -6,11 +6,18 @@ The code is `core/options` (one module per step) and `app/backend/options.py`; n
 
 ## 1. What the tab shows
 
-- **Today's chain** for an underlying (SPY, QQQ, or any symbol with a saved chain): spot, the expiry nearest 30 days out, the ATM implied vol, the forecast realized vol over the option's life, and the shock detector.
-- **Every library strategy** built from listed strikes: credit or debit at mid, max loss, the forecast's P(profit) and 5% tail loss, theta, greeks, breakevens and a payoff chart over the forecast's price distribution.
-- **The smile**: the chain's out-of-the-money implied vols and the three-parameter fit.
-- **Open options** from the Robinhood account: P&L, delta in shares, the forecast's P(in the money), and the stock a short put would buy if assigned.
+The Today view answers, in order, the questions a trade starts from.
+
+- **Which underlying and expiry.** The chips hold SPY, QQQ and every symbol with a saved chain; the search box finds any of the trading universe's stocks and funds by ticker or name. The expiry picker lists every expiry Robinhood lists (a saved snapshot offers only the ones it holds), grouped as under two weeks, the backtest's 14 to 45 days, and longer; the default is the one nearest 30 days out.
+- **What the market expects.** The price, the expected move options price by expiry (one standard deviation, from the ATM implied vol), the vol regime from the shock detector, and the model's vol. The model's vol sets the odds below; its gap to implied vol is not a signal, and the tab says so, because ranking trades by that gap did worse than ignoring it (section 6).
+- **What do you expect the price to do.** Filter chips group the library by the view each strategy pays on: stays in a range (the four premium sellers on both sides), moves a lot (the long straddle and strangle), rises (the put credit spread and cash-secured put), falls (the call credit spread and put debit spread).
+- **The trades.** For each strategy built from listed strikes: what opening collects or costs at mid, the prices at expiry where it makes money, the forecast's chance of profit, the max loss, the average result over the forecast's worst 5% of outcomes in dollars, the capital it ties up, and the backtest's Sharpe where that applies.
+- **The chosen trade in words**, with its legs, greeks and a payoff chart over the forecast's price distribution.
+- **The smile**: the chain's out-of-the-money implied vols and the three-parameter fit, drawn over the moneyness the fit uses.
+- **Your open options** from the Robinhood account: P&L, delta in shares, the forecast's chance of finishing in the money, and the stock a short put would buy if assigned.
 - **Backtest & research**: the forecast comparison, the detector's timing in each stress episode, and the strategy backtest (sections 4 to 6).
+
+Quotes are fetched per expiry when one is picked and merged into the day's snapshot, so the saved chain grows with use.
 
 The strategies are the same everywhere; the models decide three things about them.
 
@@ -18,9 +25,9 @@ The strategies are the same everywhere; the models decide three things about the
 |-------|-------|-----|
 | Vol forecast (HAR-IV on SPY and QQQ; the vol pipeline's champion or HAR on single stocks) | P(profit), tail loss, P(ITM), payoff density | forecast vol over the option's life times the quantiles of the model's own past errors |
 | Shock detector (CUSUM) | the gate | credit strategies are marked paused while it is at or above 4 |
-| Backtest (SPY + QQQ) | the default order | Sharpe with the gate, shown only for the underlyings it was run on |
+| Backtest (SPY + QQQ) | the default order | Sharpe with the gate, shown only for the underlyings it was run on, at expiries 14 to 45 days out |
 
-A single stock shows no backtest column and keeps the library's order.
+A single stock, or an expiry outside that window (the backtest holds trades 21 sessions), shows no backtest column and keeps the library's order.
 The backtest prices past options off a vol index, which only SPY (VIX) and QQQ (VXN) have, so its numbers say nothing specific about SNDK or NBIS.
 Sorting single stocks by P(profit) instead would put the high-probability, fat-tailed premium sellers first, which section 6 shows is the wrong ranking.
 

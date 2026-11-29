@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from core.options import backtest as bt
+from core.options import chain as ch
 from core.options import forecast as fc
 from core.options import pricing as px
 from core.options import smile as sm
@@ -62,7 +63,10 @@ def context(daily: pd.DataFrame, implied: pd.DataFrame | None, symbol: str, *,
     """The forecast (fit on the whole history, or `forecast_var`), the errors of the same model
     family walk-forward since ERRORS_START, and the shock detector, from daily bars."""
     symbol = symbol.upper()
-    panel = fc.build_panel(daily[daily["symbol"] == symbol], implied)
+    bars = daily[daily["symbol"] == symbol]
+    if bars.empty:
+        raise ValueError(f"{symbol}: no daily bars in the lake (pm_lake.bars_1d), so no vol forecast")
+    panel = fc.build_panel(bars, implied)
     own = "har_iv" if panel["iv"].notna().any() else "har"
     if forecast_var is None:
         last = fc.latest(panel, own)
@@ -113,21 +117,28 @@ def _leg_quotes(quotes: pd.DataFrame, spec: st.Strategy, K: np.ndarray) -> pd.Da
     return pd.DataFrame(rows).reset_index(drop=True)
 
 
-def _expiry(chain: pd.DataFrame, today: dt.date) -> str:
-    listed = sorted(chain["expiration"].unique())
-    return min(listed, key=lambda e: (abs((dt.date.fromisoformat(e) - today).days - 30), e))
+def default_expiry(dates: list[str], today: dt.date) -> str | None:
+    """The listed expiry nearest ch.TARGET_DTE days out, what the screen shows unless told."""
+    ahead = [e for e in dates if dt.date.fromisoformat(e) > today]
+    return min(ahead, key=lambda e: (abs((dt.date.fromisoformat(e) - today).days - ch.TARGET_DTE), e), default=None)
 
 
 def screen(chain: pd.DataFrame, ctx: Context, *, rate: float, dividend: float | None = None,
-           grid: int = 61) -> dict:
-    """The market summary, the smile (quotes and fit), and per library strategy: listed strikes,
-    the credit or debit at mid, the spread, max profit and loss, breakevens, capital, greeks,
-    the forecast's probability of profit and 5% tail loss, whether the shock gate pauses it, and
-    its P&L at expiry over a grid of prices with the forecast's probability of each."""
+           grid: int = 61, expiration: str | None = None, listed: list[str] | None = None) -> dict:
+    """For one expiry of the chain (`expiration`, else the one nearest a month out): the expiries
+    one can pick instead (`listed`, else the chain's own) with their days out, the market
+    summary, the smile (quotes and fit), and per library strategy: listed strikes, the credit or
+    debit at mid, the spread, max profit and loss, breakevens and the prices that profit,
+    capital, greeks, the forecast's probability of profit and 5% tail loss, whether the shock
+    gate pauses it, and its P&L at expiry over a grid of prices with the forecast's probability
+    of each."""
     q = bt.DIVIDEND.get(ctx.symbol, 0.0) if dividend is None else dividend
     quoted = pd.Timestamp(chain["quote_time"].dropna().max()).tz_convert("America/New_York")
     today = quoted.date()
-    expiration = _expiry(chain, today)
+    quoted_expiries = sorted(chain["expiration"].astype(str).unique())
+    expiration = expiration or default_expiry(quoted_expiries, today)
+    if expiration not in quoted_expiries or dt.date.fromisoformat(expiration) <= today:
+        raise ValueError(f"{ctx.symbol}: no quotes for a {expiration} expiry after {today}")
     g = chain[chain["expiration"] == expiration]
     S = float(g["spot"].iloc[0])
     days = (dt.date.fromisoformat(expiration) - today).days
@@ -154,23 +165,30 @@ def screen(chain: pd.DataFrame, ctx: Context, *, rate: float, dividend: float | 
         pnl = st.payoff(spec, K, prices) - mid
         greeks = {k: float(np.sum(spec.sides * legs[k].to_numpy()) * MULTIPLIER) for k in ("delta", "gamma", "theta", "vega")}
         rows.append({
-            "name": name, "label": spec.label, "family": spec.family, "view": spec.view,
+            "name": name, "label": spec.label, "family": spec.family, "view": spec.view, "outlook": spec.outlook,
             "legs": [{"kind": "call" if leg.kind == px.CALL else "put", "side": "buy" if leg.side > 0 else "sell",
                       "strike": float(k), "bid": float(r["bid"]), "ask": float(r["ask"]), "mark": float(r["mark"]),
                       "iv": float(r["iv"]), "delta": float(r["delta"])}
                      for leg, k, (_, r) in zip(spec.legs, K, legs.iterrows(), strict=True)],
             "credit": mid < 0, "premium": abs(mid) * MULTIPLIER, "spread": half * MULTIPLIER,
             "max_profit": prof.max_profit * MULTIPLIER, "max_loss": prof.max_loss * MULTIPLIER,
-            "breakevens": list(prof.breakevens), "capital": prof.capital * MULTIPLIER,
+            "breakevens": list(prof.breakevens), "profit_zones": [list(z) for z in prof.profit_zones],
+            "capital": prof.capital * MULTIPLIER, "capital_basis": spec.capital,
             "return_on_capital": -mid / prof.capital if mid < 0 and np.isfinite(prof.capital) and prof.capital > 0 else None,
             "pop": float(look["pop"]), "tail_5": float(look["cvar"]), **greeks,
             "paused": bool(ctx.alarm and mid < 0),
             "pnl": (pnl * MULTIPLIER).round(2).tolist()})
     otm = g[((g["kind"] == px.PUT) & (g["strike"] <= F)) | ((g["kind"] == px.CALL) & (g["strike"] > F))]
     otm = otm[otm["iv"].notna()].sort_values("strike")
-    curve = np.linspace(otm["strike"].min(), otm["strike"].max(), 80) if len(otm) else np.array([])
+    # the fitted curve over the moneyness the fit used: beyond it the quotes are thin and the
+    # three-parameter shape is not meant to follow them
+    move = smile.atm * np.sqrt(T)
+    lo, hi = max(otm["strike"].min(), F * np.exp(sm.Z_FIT[0] * move)), min(otm["strike"].max(), F * np.exp(sm.Z_FIT[1] * move))
+    curve = np.linspace(lo, hi, 80) if len(otm) and lo < hi else np.array([])
     return {
         "symbol": ctx.symbol, "quoted_at": quoted.isoformat(timespec="minutes"), "spot": S, "expiration": expiration,
+        "expirations": [{"date": e, "days": d} for e in sorted(listed or quoted_expiries)
+                        if (d := (dt.date.fromisoformat(e) - today).days) >= 1],
         "days": days, "sessions": n, "forward": F, "rate": rate,
         "atm_iv": smile.atm, "forecast_vol": float(np.sqrt(var / n * fc.TRADING_DAYS)), "model": ctx.model,
         "forecast_date": str(ctx.date.date()), "iv_index": ctx.iv_index, "cusum": ctx.cusum, "alarm": ctx.alarm,

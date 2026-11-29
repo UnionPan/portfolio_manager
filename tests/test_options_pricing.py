@@ -82,6 +82,25 @@ def test_iron_condor_profile() -> None:
     p = st.profile(st.LIBRARY["iron_condor"], np.array([90.0, 95.0, 105.0, 110.0]), -2.0, 100.0)
     assert (p.max_profit, p.max_loss, p.capital) == pytest.approx((2.0, 3.0, 3.0))
     assert p.breakevens == pytest.approx((93.0, 107.0))
+    assert np.array(p.profit_zones) == pytest.approx(np.array([[93.0, 107.0]]))
+
+
+def test_profit_zones_run_between_the_breakevens() -> None:
+    straddle = st.profile(st.LIBRARY["long_straddle"], np.array([100.0, 100.0]), 5.0, 100.0)
+    assert np.array(straddle.profit_zones) == pytest.approx(np.array([[0.0, 95.0], [105.0, np.inf]]))     # below 95 or above 105
+    spread = st.profile(st.LIBRARY["put_credit_spread"], np.array([90.0, 95.0]), -1.0, 100.0)
+    assert np.array(spread.profit_zones) == pytest.approx(np.array([[94.0, np.inf]]))
+    debit = st.profile(st.LIBRARY["put_debit_spread"], np.array([85.0, 98.0]), 4.0, 100.0)
+    assert np.array(debit.profit_zones) == pytest.approx(np.array([[0.0, 94.0]]))
+    free = st.profile(st.LIBRARY["long_strangle"], np.array([90.0, 110.0]), -0.5, 100.0)   # paid to hold it
+    assert free.breakevens == () and free.profit_zones == ((0.0, np.inf),)
+
+
+def test_each_strategy_names_the_view_it_pays_on() -> None:
+    assert {n: s.outlook for n, s in st.LIBRARY.items()} == {
+        "iron_condor": "range", "iron_butterfly": "range", "short_strangle": "range", "short_straddle": "range",
+        "long_straddle": "move", "long_strangle": "move", "put_credit_spread": "up", "cash_secured_put": "up",
+        "call_credit_spread": "down", "put_debit_spread": "down"}
 
 
 def test_undefined_risk_and_cash_secured_capital() -> None:

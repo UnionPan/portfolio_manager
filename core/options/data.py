@@ -2,6 +2,7 @@
 
     daily(["SPY", "QQQ"])            # official daily bars since 2016, any asset class
     implied_indices()                # VIX (SPY) and VXN (QQQ) closes, plus the 3-month T-bill
+    universe()                       # the trading universe's stocks and ETFs: what can be screened
 
 The cache lives in data/cache/options/lake/; `refresh=True` rereads.
 """
@@ -45,6 +46,13 @@ def daily(symbols: list[str], start: str = START, *, refresh: bool = False) -> p
         return df.assign(date=pd.to_datetime(df["date"]))
 
     return _cached(f"daily_{'_'.join(syms)}_{start}", read, refresh)
+
+
+def universe(*, refresh: bool = False) -> pd.DataFrame:
+    """symbol, name, theme of the trading universe's stocks and ETFs (core.bq.universe): the
+    underlyings with daily bars in the lake. Its indexes (VIX and the like) are context only."""
+    u = _cached("universe", bq.universe, refresh)          # the catalog as the lake has it
+    return u.loc[u["asset_class"] != "index", ["symbol", "name", "theme"]].reset_index(drop=True)
 
 
 def implied_indices(*, refresh: bool = False) -> pd.DataFrame:

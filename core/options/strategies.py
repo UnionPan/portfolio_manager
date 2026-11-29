@@ -8,7 +8,7 @@ one strike per leg, chosen on a smile (backtest) or from a listed chain (screen)
     K = strikes_on_smile(spec, S, T, r, q, smile)
     cost = value(spec, K, S, T, r, q, smile)       # what opening costs; negative = a credit
     pnl = payoff(spec, K, S_T) - cost              # per share, held to expiry
-    p = profile(spec, K, cost, S)                  # max profit and loss, breakevens, capital
+    p = profile(spec, K, cost, S)                  # max profit and loss, breakevens, profit zones, capital
     outlook(spec, K, cost, capital, F, sd, zq)     # P&L on capital under the vol forecast
 
 Capital is what the position ties up, the denominator of its return:
@@ -20,6 +20,7 @@ Capital is what the position ties up, the denominator of its return:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import pairwise
 
 import numpy as np
 
@@ -56,6 +57,15 @@ class Strategy:
     @property
     def short_vol(self) -> bool:
         return self.family == "short vol"
+
+    @property
+    def outlook(self) -> str:
+        """The view it pays on: "range" (short vol), "move" (long vol), else "up" or "down" by the
+        sign of its delta (a call leg's delta counts +, a put's -)."""
+        if self.family in ("short vol", "long vol"):
+            return "range" if self.short_vol else "move"
+        net = sum(leg.side * leg.kind * (0.5 if leg.delta is None else leg.delta) for leg in self.legs)
+        return "up" if net > 0 else "down"
 
     @property
     def collects_premium(self) -> bool:
@@ -122,6 +132,7 @@ class Profile:
     max_profit: float         # inf when unbounded
     max_loss: float           # positive; inf when unbounded
     breakevens: tuple[float, ...]
+    profit_zones: tuple[tuple[float, float], ...]    # expiry prices that make money: (0, b) = below b, (a, inf) = above a
     capital: float
 
 
@@ -140,13 +151,18 @@ def profile(spec: Strategy, K: np.ndarray, cost: float, S: float) -> Profile:
             crossings.append(float(a))
         elif pa * pb < 0:
             crossings.append(float(a - pa * (b - a) / (pb - pa)))
+    edges = [0.0, *crossings, np.inf]
+    spans = list(pairwise(edges))                                     # the P&L keeps one sign inside each
+    probe = np.array([(a + b) / 2 if np.isfinite(b) else max(a, K.max()) * 2 + 1 for a, b in spans])
+    gains = payoff(spec, K, probe) - cost
+    zones = tuple((float(a), float(b)) for (a, b), g in zip(spans, gains, strict=True) if g > 0)
     if spec.capital == "max_loss":
         capital = max_loss
     elif spec.capital == "strike":
         capital = float(K.max())
     else:
         capital = NAKED_MARGIN * S
-    return Profile(float(cost), max_profit, max_loss, tuple(crossings), float(capital))
+    return Profile(float(cost), max_profit, max_loss, tuple(crossings), zones, float(capital))
 
 
 def terminal_prices(F: object, sd: object, zq: np.ndarray) -> np.ndarray:

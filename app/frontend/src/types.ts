@@ -256,7 +256,11 @@ export interface EngineDecision {
 export interface OptionsSymbols {
   symbols: string[];            // SPY, QQQ, then every underlying with a saved chain
   indexed: string[];            // underlyings with an implied-vol index (VIX, VXN): forecast by HAR-IV
+  universe: { symbol: string; name: string | null; theme: string | null }[];   // what can be screened
 }
+
+/** The view a strategy pays on: the price stays in a range, moves a lot, rises or falls. */
+export type Outlook = "range" | "move" | "up" | "down";
 
 export interface OptionLeg {
   kind: "call" | "put";
@@ -274,7 +278,8 @@ export interface OptionStrategy {
   name: string;
   label: string;
   family: "short vol" | "long vol" | "directional" | "hedge";
-  view: string;
+  view: string;                 // how it is built, in the library's words
+  outlook: Outlook;
   legs: OptionLeg[];
   credit: boolean;              // opens for a credit (at mid)
   premium: number;              // the credit or debit at mid, $
@@ -282,7 +287,9 @@ export interface OptionStrategy {
   max_profit: number | null;    // null = unbounded
   max_loss: number | null;      // null = unbounded
   breakevens: number[];
+  profit_zones: [number, number | null][];   // expiry prices that make money: [0, b] below b, [a, null] above a
   capital: number;              // what the position ties up, the denominator of its return
+  capital_basis: "max_loss" | "strike" | "margin";   // its max loss, cash for the shares, or a stylized margin
   return_on_capital: number | null;   // a credit's best case, as a share of capital
   pop: number;                  // the forecast's probability of a profit at expiry, after the spread
   tail_5: number;               // mean return on capital in the forecast's worst 5% of outcomes
@@ -308,6 +315,8 @@ export interface OptionsScreen {
   source: string;               // "live" or "snapshot YYYY-MM-DD"
   live_error: string | null;    // why live quotes weren't used
   backtested: boolean;          // in the research backtest (SPY, QQQ); other rows carry no evidence
+  untested: "research" | "symbol" | "expiry" | null;   // why not: no research run, not an index, too near or far
+  backtest_days: [number, number];                     // the expiries, in days out, the backtest speaks for
   gate: {                       // what the shock gate did in that backtest, over its premium sellers
     symbols: string[];
     strategies: number;
@@ -316,6 +325,7 @@ export interface OptionsScreen {
   } | null;
   spot: number;
   expiration: string;
+  expirations: { date: string; days: number }[];   // the expiries one can ask for (a snapshot: only its own)
   days: number;
   sessions: number;
   forward: number;

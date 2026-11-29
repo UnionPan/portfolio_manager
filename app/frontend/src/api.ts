@@ -114,9 +114,10 @@ export const api = {
     DEMO_MODE ? demo({ ok: true }) : postJSON<{ ok: boolean }>("/api/engine/refresh", {}),
   optionsSymbols: () =>
     DEMO_MODE ? optionsDemo().then((d) => demo(d.demoOptionsSymbols)) : getJSON<OptionsSymbols>("/api/options/symbols"),
-  optionsScreen: (symbol: string) =>
-    DEMO_MODE ? optionsDemo().then((d) => demo(d.demoOptionsScreen(symbol)))
-      : getJSON<OptionsScreen>(`/api/options/screen/${encodeURIComponent(symbol)}`),
+  optionsScreen: (symbol: string, expiration?: string | null) =>
+    DEMO_MODE ? optionsDemo().then((d) => demo(d.demoOptionsScreen(symbol, expiration)))
+      : getJSON<OptionsScreen>(`/api/options/screen/${encodeURIComponent(symbol)}`
+                               + (expiration ? `?expiration=${encodeURIComponent(expiration)}` : "")),
   optionsPositions: () =>
     DEMO_MODE ? optionsDemo().then((d) => demo(d.demoOptionsPositions)) : getJSON<OptionsPositions>("/api/options/positions"),
   optionsResearch: () =>

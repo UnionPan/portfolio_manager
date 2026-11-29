@@ -34,6 +34,7 @@ RESULT = Path(__file__).resolve().parents[2] / "data" / "cache" / "options" / "r
 FORECAST_START = "2017-03-01"
 START = "2018-01-02"
 SYMBOLS = tuple(data.IMPLIED)
+BACKTEST_DAYS = (14, 45)        # trades are held 21 sessions: the record speaks for expiries 2-6 weeks out
 
 
 def clean(x: Any) -> Any:
@@ -59,6 +60,31 @@ def gate_summary(research: dict[str, Any]) -> dict[str, Any] | None:
     cut = [1 - s["gated"]["dd_vol"] / s["static"]["dd_vol"] for s in gated]
     return {"symbols": research["symbols"], "strategies": len(gated),
             "sharpe_gain": [min(gain), max(gain)], "drawdown_cut": [min(cut), max(cut)]}
+
+
+def with_evidence(screen: dict[str, Any], research: dict[str, Any] | None) -> dict[str, Any]:
+    """The screen (core.options.screen.screen) with the backtest's record on each strategy where
+    the backtest speaks for it: the indexed underlyings it ran on (it prices past options off a
+    vol index), at expiries BACKTEST_DAYS out (it holds trades about a month). Elsewhere every
+    record is None and `untested` says why: "research" (none run), "symbol" or "expiry"."""
+    if research is None:
+        untested = "research"
+    elif screen["symbol"] not in research["symbols"]:
+        untested = "symbol"
+    elif not BACKTEST_DAYS[0] <= screen["days"] <= BACKTEST_DAYS[1]:
+        untested = "expiry"
+    else:
+        untested = None
+    evidence = {s["name"]: s for s in research["strategies"]} if untested is None and research else {}
+    rows = []
+    for row in screen["strategies"]:
+        ev = evidence.get(row["name"])
+        rows.append({**row, "backtest": None if ev is None else {
+            "sharpe": ev["static"]["sharpe"], "sharpe_gated": ev["gated"]["sharpe"],
+            "dd_vol": ev["static"]["dd_vol"], "dd_vol_gated": ev["gated"]["dd_vol"],
+            "win_rate": ev["win_rate"], "gated": ev["gated_by_shock"]}})
+    return {**screen, "strategies": rows, "backtested": untested is None, "untested": untested,
+            "backtest_days": list(BACKTEST_DAYS), "gate": gate_summary(research) if research else None}
 
 
 def detector_timing(shock: pd.DataFrame, panel: pd.DataFrame) -> dict[str, Any]:

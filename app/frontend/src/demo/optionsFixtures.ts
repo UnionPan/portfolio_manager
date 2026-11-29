@@ -6,7 +6,8 @@ import fixtures from "./optionsFixtures.json";
 
 const data = fixtures as unknown as {
   symbols: OptionsSymbols;
-  screens: Record<string, OptionsScreen>;
+  screens: Record<string, OptionsScreen>;      // "SPY 2026-12-24": a few expiries per underlying
+  defaults: Record<string, string>;            // the expiry nearest a month out, per underlying
   positions: OptionsPositions;
   research: OptionsResearch;
 };
@@ -15,5 +16,12 @@ export const demoOptionsSymbols: OptionsSymbols = data.symbols;
 export const demoOptionsPositions: OptionsPositions = data.positions;
 export const demoOptionsResearch: OptionsResearch = data.research;
 
-/** The screen for a demo underlying; any other symbol shows SPY's. */
-export const demoOptionsScreen = (symbol: string): OptionsScreen => data.screens[symbol] ?? data.screens.SPY;
+/** The screen for a demo underlying at an expiry; the demo simulates only a few of each. */
+export function demoOptionsScreen(symbol: string, expiration?: string | null): OptionsScreen {
+  const screen = data.screens[`${symbol} ${expiration ?? data.defaults[symbol]}`];
+  if (!screen) {
+    throw new Error(`The demo simulates ${data.symbols.symbols.join(" and ")} at a few expiries only; `
+                    + `${symbol}${expiration ? ` on ${expiration}` : ""} needs the live app.`);
+  }
+  return screen;
+}

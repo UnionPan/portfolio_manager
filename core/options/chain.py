@@ -1,8 +1,11 @@
 """Today's option chain and the account's open options, read-only from Robinhood.
 
     client = mcp_client()                                  # the pipeline's OAuth token (read-only)
+    listed = listing(client, "SPY")                        # the chain id and every listed expiry
     chain = fetch_chain(client, "SPY", now=now)            # the expiries nearest 30 days out
-    save(chain)                                            # data/cache/options/chains/SPY/<date>.parquet
+    fetch_chain(client, "SPY", now=now, expiries=["2027-01-15"], listed=listed)       # chosen ones
+    save(chain)                                            # data/cache/options/chains/SPY/<date>.parquet,
+                                                           # merged with what was saved that day
     latest("SPY")                                          # the newest saved snapshot
     positions = option_positions(client)                   # the default account's open options
 
@@ -55,6 +58,10 @@ def mcp_client() -> ToolCaller:
     return client
 
 
+class NoChainError(LookupError):
+    """Robinhood lists no options for the symbol, or none at the requested expiry."""
+
+
 def _f(v: Any) -> float:
     return float(v) if v not in (None, "") else np.nan
 
@@ -92,19 +99,32 @@ def quotes(client: ToolCaller, ids: list[str]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def fetch_chain(client: ToolCaller, symbol: str, *, now: dt.datetime, n_expirations: int = 2,
-                band: float = BAND) -> pd.DataFrame:
-    """Every listed strike within `band` (log-moneyness) of spot, for the expiries nearest
-    TARGET_DTE days out, with quotes, implied vols and greeks."""
+def listing(client: ToolCaller, symbol: str) -> dict[str, Any]:
+    """The symbol's option chain: its id and expiration_dates (every listed expiry)."""
     symbol = symbol.upper()
     chains = client.call_tool("get_option_chains", {"underlying_symbol": symbol})["data"]["chains"]
     chain = next((c for c in chains if c["symbol"] == symbol), None)
     if chain is None:
-        raise LookupError(f"Robinhood lists no option chain for {symbol}")
+        raise NoChainError(f"Robinhood lists no options on {symbol}")
+    return chain
+
+
+def fetch_chain(client: ToolCaller, symbol: str, *, now: dt.datetime, expiries: list[str] | None = None,
+                n_expirations: int = 2, band: float = BAND, listed: dict[str, Any] | None = None) -> pd.DataFrame:
+    """Every listed strike within `band` (log-moneyness) of spot, with quotes, implied vols and
+    greeks, for `expiries` or else the `n_expirations` nearest TARGET_DTE days out. `listed`
+    (from listing) saves the chain lookup when the caller already has it."""
+    symbol = symbol.upper()
+    chain = listed or listing(client, symbol)
+    if expiries is None:
+        exps = expirations(chain["expiration_dates"], now.date(), n=n_expirations)
+        if not exps:
+            raise NoChainError(f"{symbol} has no expiry {DTE_WINDOW[0]}-{DTE_WINDOW[1]} days out")
+    else:
+        exps = list(expiries)
+        if missing := sorted(set(exps) - set(chain["expiration_dates"])):
+            raise NoChainError(f"{symbol} lists no {', '.join(missing)} expiry")
     s, s_time = spot(client, symbol)
-    exps = expirations(chain["expiration_dates"], now.date(), n=n_expirations)
-    if not exps:
-        raise LookupError(f"{symbol} has no expiry {DTE_WINDOW[0]}-{DTE_WINDOW[1]} days out")
     instruments = [i for e in exps
                    for i in _pages(client, "get_option_instruments", {"chain_id": chain["id"], "expiration_dates": e},
                                    "instruments")
@@ -126,9 +146,16 @@ def fetch_chain(client: ToolCaller, symbol: str, *, now: dt.datetime, n_expirati
 
 
 def save(chain: pd.DataFrame, root: Path = CHAIN_DIR) -> Path:
+    """The day's snapshot, one file per underlying and day: the expiries in `chain` replace
+    their earlier quotes that day, the others already saved stay."""
     day = pd.Timestamp(chain["fetched_at"].iloc[0]).date().isoformat()
     path = root / str(chain["symbol"].iloc[0]) / f"{day}.parquet"
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        kept = pd.read_parquet(path)
+        kept = kept[~kept["expiration"].isin(chain["expiration"].unique())]
+        if len(kept):
+            chain = pd.concat([kept, chain], ignore_index=True).sort_values(["expiration", "kind", "strike"])
     chain.to_parquet(path, index=False)
     return path
 

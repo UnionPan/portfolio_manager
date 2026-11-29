@@ -90,8 +90,18 @@ def test_fetch_chain_reads_every_page_and_drops_far_strikes() -> None:
 
 
 def test_fetch_chain_names_a_missing_chain() -> None:
-    with pytest.raises(LookupError, match="no option chain for NVDA"):
+    with pytest.raises(ch.NoChainError, match="no options on NVDA"):
         ch.fetch_chain(FakeRobinhood(), "NVDA", now=NOW)
+
+
+def test_fetch_chain_at_chosen_expiries_reuses_the_listing() -> None:
+    rh = FakeRobinhood()
+    listed = ch.listing(rh, "SPY")
+    chain = ch.fetch_chain(rh, "SPY", now=NOW, expiries=["2020-06-19"], listed=listed)
+    assert chain["expiration"].unique().tolist() == ["2020-06-19"]
+    assert [name for name, _ in rh.calls].count("get_option_chains") == 1
+    with pytest.raises(ch.NoChainError, match="no 2020-02-07 expiry"):
+        ch.fetch_chain(rh, "SPY", now=NOW, expiries=["2020-02-07"], listed=listed)
 
 
 def test_option_positions_read_the_default_account() -> None:
@@ -112,6 +122,17 @@ def test_saved_snapshots_round_trip(tmp_path, chain_on) -> None:
     pd.testing.assert_frame_equal(ch.latest("spy", tmp_path), chain)
     assert ch.saved_symbols(tmp_path) == ["SPY"] and ch.latest("QQQ", tmp_path) is None
     assert ch.saved_symbols(tmp_path / "nothing") == []
+
+
+def test_a_later_fetch_the_same_day_merges_into_the_snapshot(tmp_path, chain_on) -> None:
+    smile = sm.Smile(0.2)
+    ch.save(chain_on("SPY", 300.0, smile, expirations=("2020-01-24", "2020-01-31"), step=10.0), tmp_path)
+    later = chain_on("SPY", 300.0, sm.Smile(0.25), expirations=("2020-01-31", "2020-03-20"), step=10.0)
+    saved = ch.latest("SPY", ch.save(later, tmp_path).parents[1])
+    assert sorted(saved["expiration"].unique()) == ["2020-01-24", "2020-01-31", "2020-03-20"]
+    jan31 = saved[saved["expiration"] == "2020-01-31"]
+    assert len(jan31) == len(later[later["expiration"] == "2020-01-31"])        # replaced, not duplicated
+    assert jan31["iv"].mean() > 0.22                                              # the later quotes
 
 
 # ---- screen ---------------------------------------------------------------------------- #
@@ -150,6 +171,21 @@ def test_screen_builds_every_strategy_from_listed_strikes(chain_on) -> None:
         assert 0 < r["pop"] < 1 and len(r["pnl"]) == len(out["prices"]) == 61 and not r["paused"]
     assert sum(out["density"]) > 0.98
     assert len(out["smile"]["fit_strike"]) == 80 and min(out["smile"]["strike"]) < out["forward"] < max(out["smile"]["strike"])
+    assert ic["outlook"] == "range" and ic["capital_basis"] == "max_loss"
+    lo, hi = ic["profit_zones"][0]
+    assert len(ic["profit_zones"]) == 1 and (lo, hi) == pytest.approx(tuple(ic["breakevens"]))
+    assert rows["put_credit_spread"]["profit_zones"][0][1] == np.inf               # above its breakeven
+
+
+def test_screen_at_a_chosen_expiry(chain_on) -> None:
+    chain = chain_on("SPY", 300.0, sm.Smile(0.2), expirations=("2020-01-31", "2020-03-20"), step=5.0)
+    out = sc.screen(chain, _ctx(), rate=0.02, dividend=0.0, expiration="2020-03-20")
+    assert (out["expiration"], out["days"]) == ("2020-03-20", 80)
+    assert all(r["legs"] for r in out["strategies"])
+    with pytest.raises(ValueError, match="no quotes for a 2020-02-21 expiry"):
+        sc.screen(chain, _ctx(), rate=0.02, dividend=0.0, expiration="2020-02-21")
+    assert sc.default_expiry(["2019-12-31", "2020-01-24", "2020-01-31"], dt.date(2019, 12, 31)) == "2020-01-31"
+    assert sc.default_expiry(["2019-12-31"], dt.date(2019, 12, 31)) is None
 
 
 def test_the_shock_alarm_pauses_only_the_premium_sellers(chain_on) -> None:
