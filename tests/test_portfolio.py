@@ -90,3 +90,13 @@ def test_from_csv_round_trip(tmp_path: Path) -> None:
     assert p.cash == pytest.approx(5000.0)
     assert p.as_of == date(2026, 5, 18)
     assert p.positions[0].acquired == date(2024, 1, 15)
+
+
+def test_from_csv_skips_rows_with_zero_shares(tmp_path: Path) -> None:
+    csv = tmp_path / "positions.csv"
+    pd.DataFrame({"ticker": ["AAPL", "nvda", "VTI"], "shares": [10, 0, 25], "cost_basis": [170.5, 0.0, 235.0],
+                  "cash": [5000.0, None, None]}).to_csv(csv, index=False)
+    p = Portfolio.from_csv(csv)
+    assert p.tickers == ["AAPL", "VTI"] and p.cash == pytest.approx(5000.0)
+    with pytest.raises(ValueError, match="non-zero"):
+        Position("NVDA", 0.0, 1.0)                    # a position itself still can't be empty

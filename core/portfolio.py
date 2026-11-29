@@ -12,6 +12,7 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
+from loguru import logger
 
 
 @dataclass(frozen=True)
@@ -73,6 +74,7 @@ class Portfolio:
 
         `cash` and `as_of` are read from the first row (broadcast — they
         describe the portfolio, not a position). Subsequent rows ignore them.
+        A row with zero shares (a closed or merely watched name) holds nothing and is skipped.
         """
         df = pd.read_csv(path, comment="#")
         required = {"ticker", "shares", "cost_basis"}
@@ -81,7 +83,11 @@ class Portfolio:
             raise ValueError(f"positions.csv missing required columns: {missing}")
 
         positions: list[Position] = []
-        for _, row in df.iterrows():
+        flat = pd.to_numeric(df["shares"], errors="coerce") == 0
+        if flat.any():
+            names = ", ".join(df.loc[flat, "ticker"].astype(str).str.upper())
+            logger.warning(f"{path}: skipping {int(flat.sum())} rows with zero shares ({names})")
+        for _, row in df[~flat].iterrows():
             acquired = None
             if "acquired" in df.columns and pd.notna(row.get("acquired")):
                 acquired = pd.to_datetime(row["acquired"]).date()
