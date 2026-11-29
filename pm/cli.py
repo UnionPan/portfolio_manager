@@ -13,6 +13,7 @@ unit-tested offline without launching servers or touching the real tree.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -110,6 +111,16 @@ def cmd_setup(
     return 0
 
 
+def _put_own_python_first() -> None:
+    """The Procfile's commands say `python`: make that this interpreter, so the servers run in the
+    launcher's environment (the venv) whether or not the shell has it activated. Without it they
+    got the first `python` on PATH (miniconda's, which has no fastapi)."""
+    bin_dir = str(Path(sys.executable).parent)      # not resolved: a venv's bin, not its base Python's
+    path = os.environ.get("PATH", "")
+    if path.split(os.pathsep)[0] != bin_dir:
+        os.environ["PATH"] = os.pathsep.join([bin_dir, path]) if path else bin_dir
+
+
 def _build_start_command(only: Sequence[str] | None) -> list[str]:
     """Argv that launches the Procfile through honcho (optionally a subset)."""
     cmd = [sys.executable, "-m", "honcho", "-f", "Procfile", "start"]
@@ -175,6 +186,7 @@ def cmd_start(
     ports = {"api": settings.api_port, "jupyter": settings.jupyter_port, "lab": settings.lab_port, "web": WEB_PORT}
     if not check_ports({k: v for k, v in ports.items() if not only or k in only}, project_root, out):
         return 1
+    _put_own_python_first()
     return runner(_build_start_command(only))
 
 

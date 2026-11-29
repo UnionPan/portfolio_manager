@@ -8,6 +8,7 @@ so they run fully offline — no servers launched, no real project files touched
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -143,6 +144,25 @@ def test_cmd_start_invokes_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     code = cli.cmd_start(tmp_path, runner=fake_runner, out=lambda *_: None, check_ports=lambda *a: True)
     assert code == 0
     assert "honcho" in seen["cmd"]
+
+
+def test_cmd_start_runs_the_servers_with_its_own_python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Procfile says `python`; without an activated venv that was miniconda's. The launcher
+    puts its own interpreter's folder first on PATH for the servers."""
+    _clear_provider_keys(monkeypatch)
+    monkeypatch.setenv("PATH", "/opt/homebrew/Caskroom/miniconda/base/bin:/usr/bin:/bin")
+    seen: dict[str, str] = {}
+
+    def fake_runner(cmd: list[str]) -> int:
+        seen["path"] = os.environ["PATH"]
+        return 0
+
+    cli.cmd_start(tmp_path, runner=fake_runner, out=lambda *_: None, check_ports=lambda *a: True)
+    first, *rest = seen["path"].split(os.pathsep)
+    assert first == str(Path(sys.executable).parent)
+    assert rest == ["/opt/homebrew/Caskroom/miniconda/base/bin", "/usr/bin", "/bin"]
+    cli.cmd_start(tmp_path, runner=fake_runner, out=lambda *_: None, check_ports=lambda *a: True)
+    assert seen["path"].split(os.pathsep).count(first) == 1                 # not added twice
 
 
 def test_cmd_start_checks_only_the_selected_servers_ports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
