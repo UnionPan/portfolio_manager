@@ -409,7 +409,7 @@ class RobinhoodClient:
                                "cost basis unknown")
         return prices
 
-    def reconciled_cash(self) -> float:
+    def reconciled_cash(self, holdings_value: float | None = None) -> float:
         """The account's cash as Robinhood itself splits it: total equity minus the positions'
         market value, both from one snapshot of the portfolio profile (net of shorts, so
         short-sale proceeds are in it, which the account profile's `cash` leaves out).
@@ -417,19 +417,32 @@ class RobinhoodClient:
         Both figures come at the same prices, so the result doesn't depend on when it runs. Mixing
         the profile's total with prices from elsewhere put the after-hours move into cash.
 
-        The extended-hours pair goes first: Robinhood fills it outside regular hours, and there it is
-        the later snapshot. The regular pair stays at the close, so a sale after the close would be
-        missing from that pair's cash while the holdings no longer have the shares (2026-11-29:
-        $11,856 of cash missing). In regular hours the extended pair is empty and the regular one is live.
+        The profile has two snapshots: the regular one stays at the close once the session ends,
+        the extended-hours one moves on outside it. A trade between them is in only one snapshot's
+        cash, so the cash comes from the snapshot that holds today's positions: the one whose market
+        value is nearest `holdings_value` (stocks and options now, fetched when not given). Without a
+        trade in between, both snapshots give the same cash. This needs no rule for when Robinhood
+        updates which snapshot, so half days and holidays are covered too (2026-11-29: a sale after
+        the Nov 27 half-day close was in the extended snapshot only; the regular one left $11,856 out).
         Falls back to the account profile's `cash` if the portfolio profile lacks the figures."""
         prof = self.get_portfolio_profile()
-        for equity_key, value_key in (("extended_hours_equity", "extended_hours_market_value"), ("equity", "market_value")):
+        snapshots = []
+        for equity_key, value_key in (("equity", "market_value"), ("extended_hours_equity", "extended_hours_market_value")):
             try:
-                return float(prof[equity_key]) - float(prof[value_key])
+                snapshots.append((float(prof[equity_key]), float(prof[value_key])))
             except (KeyError, TypeError, ValueError):
                 continue
-        logger.warning("no equity and market value in the portfolio profile; using the account's cash field")
-        return self.get_cash()
+        if not snapshots:
+            logger.warning("no equity and market value in the portfolio profile; using the account's cash field")
+            return self.get_cash()
+        if len(snapshots) > 1:
+            if holdings_value is None:
+                held = self.get_holdings()
+                stocks = float((held["shares"] * held["last_price"]).sum()) if len(held) else 0.0
+                holdings_value = stocks + self.options_value()
+            snapshots.sort(key=lambda snap: abs(snap[1] - holdings_value))
+        equity, value = snapshots[0]
+        return equity - value
 
     def options_value(self) -> float:
         """The account's open options at Robinhood's marks, in dollars, short ones negative: the
@@ -476,8 +489,9 @@ class RobinhoodClient:
         path.parent.mkdir(parents=True, exist_ok=True)
 
         holdings = self.get_holdings()
-        cash = self.reconciled_cash() if include_cash else 0.0
         options = self.options_value()
+        stocks = float((holdings["shares"] * holdings["last_price"]).sum()) if len(holdings) else 0.0
+        cash = self.reconciled_cash(holdings_value=stocks + options) if include_cash else 0.0
         today = date.today().isoformat()
 
         out = pd.DataFrame(

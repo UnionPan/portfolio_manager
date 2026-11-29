@@ -348,12 +348,12 @@ def test_cash_does_not_move_with_after_hours_prices(fake_rh: MagicMock, tmp_path
 
 
 def test_cash_counts_a_sale_made_after_the_close(fake_rh: MagicMock, tmp_path: Path) -> None:
-    """The profile's regular pair stays at the close; a sale after hours is only in the extended
-    pair. The holdings no longer have the shares, so the cash has to hold the proceeds
-    (2026-11-29: the regular pair left $11,856 out, and the account value with it)."""
-    fake_rh.build_holdings.return_value = _sample_holdings()      # after the sale
+    """The profile's regular snapshot stays at the close; a sale after hours is only in the
+    extended one. The holdings no longer have the shares, so the cash has to hold the proceeds
+    (2026-11-29: the regular snapshot left $11,856 out, and the account value with it)."""
+    fake_rh.build_holdings.return_value = _sample_holdings()      # after the sale: 2,000 + 6,500
     cash_at_close, proceeds = 12_000.0, 11_000.0
-    mv_at_close, mv_now = 36_000.0, 25_000.0                       # the shares sold are gone from the holdings
+    mv_at_close, mv_now = 8_500.0 + proceeds, 8_500.0
     fake_rh.load_portfolio_profile.return_value = {
         "equity": f"{mv_at_close + cash_at_close:.2f}", "market_value": f"{mv_at_close:.2f}",
         "extended_hours_equity": f"{mv_now + cash_at_close + proceeds:.2f}",
@@ -363,6 +363,20 @@ def test_cash_counts_a_sale_made_after_the_close(fake_rh: MagicMock, tmp_path: P
     assert client.reconciled_cash() == pytest.approx(cash_at_close + proceeds)
     client.refresh_positions_csv(path=tmp_path / "positions.csv")
     assert Portfolio.from_csv(tmp_path / "positions.csv").cash == pytest.approx(cash_at_close + proceeds)
+
+
+def test_cash_counts_a_trade_in_the_session_when_last_nights_snapshot_lingers(fake_rh: MagicMock) -> None:
+    """If Robinhood left last night's extended snapshot filled in while the market is open, a
+    purchase today is only in the live regular one; that is the one matching the holdings."""
+    fake_rh.build_holdings.return_value = _sample_holdings()      # after buying 6,500 of VTI today
+    cash_now, bought = 1_000.0, 6_500.0
+    fake_rh.load_portfolio_profile.return_value = {
+        "equity": f"{8_500.0 + cash_now:.2f}", "market_value": "8500.00",
+        "extended_hours_equity": f"{2_000.0 + cash_now + bought:.2f}",   # last night: AAPL only, more cash
+        "extended_hours_market_value": "2000.00"}
+    client = RobinhoodClient()
+    client._logged_in = True
+    assert client.reconciled_cash() == pytest.approx(cash_now)
 
 
 def _option(symbol: str, side: str, quantity: str, option_id: str) -> dict:
