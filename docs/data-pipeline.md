@@ -232,7 +232,7 @@ store.sync()                                     # incremental mirror into data/
 bars = store.bars(["AMD", "NVDA"], start="2026-09-01")
 daily = store.daily_bars(["AMD"], start="2016-01-01")    # official closes and volume
 earnings = store.earnings(as_of="2026-09-01")    # report dates as known then
-rv = volatility.realized_variance(bars)          # one row per symbol-day
+rv = volatility.realized_variance(bars, daily=store.daily_bars(["AMD", "NVDA"]))   # per symbol-day; overnight gaps split-adjusted
 ds = volatility.har_dataset(rv, horizon=3)       # HAR features + 3-day forward variance
 
 store.sql("""

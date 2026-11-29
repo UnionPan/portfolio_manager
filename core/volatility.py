@@ -18,15 +18,22 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from core.volmodels import daily_variance
+
 TRADING_DAYS = 252
 
 
-def realized_variance(bars: pd.DataFrame, sample: str = "5min") -> pd.DataFrame:
+def realized_variance(bars: pd.DataFrame, sample: str = "5min", *, daily: pd.DataFrame | None = None) -> pd.DataFrame:
     """Per symbol and trading day: open, close, intraday RV, returns used, overnight return.
 
     `bars` needs columns symbol, dt, ts (bar start, UTC), open, close, as
     returned by `core.store.bars`. The first sampled price is the day's first
     open, then the close at the end of each `sample` interval.
+
+    Minute bars are raw prices, so an overnight return computed from them is wrong
+    across a split (an 8-for-1 split reads as a -88% gap). Pass `daily`, the
+    split-adjusted daily bars (`core.store.daily_bars`), and the overnight return
+    comes from those instead, as in the vol models (core.volmodels.daily_variance).
     """
     need = {"symbol", "dt", "ts", "open", "close"}
     missing = need - set(bars.columns)
@@ -46,9 +53,12 @@ def realized_variance(bars: pd.DataFrame, sample: str = "5min") -> pd.DataFrame:
             "rv": float(np.sum(r ** 2)), "n_returns": len(r),
         })
     out = pd.DataFrame(rows, columns=["symbol", "dt", "open", "close", "rv", "n_returns"])
-    prev_close = out.groupby("symbol")["close"].shift(1)
-    out["overnight_ret"] = np.log(out["open"] / prev_close)
-    return out
+    if daily is None:
+        prev_close = out.groupby("symbol")["close"].shift(1)
+        out["overnight_ret"] = np.log(out["open"] / prev_close)
+        return out
+    adjusted = daily_variance(daily)[["symbol", "date", "overnight_ret"]].rename(columns={"date": "dt"})
+    return out.merge(adjusted, on=["symbol", "dt"], how="left")
 
 
 def har_dataset(rv: pd.DataFrame, horizon: int = 3, *, include_overnight: bool = True,

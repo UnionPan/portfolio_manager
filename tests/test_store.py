@@ -292,3 +292,18 @@ def test_overnight_return_and_har_target() -> None:
     assert ds["var_m"].isna().tolist() == [True, True, False, False, False]
     no_gap = volatility.har_dataset(rv, horizon=3, include_overnight=False)
     assert no_gap.loc[0, "target"] == 0.0
+
+
+def test_overnight_return_across_a_split_comes_from_adjusted_daily_bars() -> None:
+    # an 8-for-1 split overnight: raw minute prices drop from 800 to 101, the adjusted
+    # daily bars show the true gap, 100 -> 101 (+1%)
+    bars = pd.concat([_day_bars("AAA", "2026-11-19", 800.0, [800.0] * 5),
+                      _day_bars("AAA", "2026-11-20", 101.0, [101.0] * 5)])
+    daily = pd.DataFrame({"symbol": "AAA", "date": pd.to_datetime(["2026-11-19", "2026-11-20"]),
+                          "open": [100.0, 101.0], "high": [100.0, 101.0], "low": [100.0, 101.0],
+                          "close": [100.0, 101.0], "volume": [1e6, 1e6]})
+    raw = volatility.realized_variance(bars)
+    assert raw["overnight_ret"].iloc[1] == pytest.approx(np.log(101 / 800))
+    fixed = volatility.realized_variance(bars, daily=daily)
+    assert fixed["overnight_ret"].iloc[1] == pytest.approx(np.log(101 / 100))
+    assert fixed["rv"].tolist() == [0.0, 0.0]
