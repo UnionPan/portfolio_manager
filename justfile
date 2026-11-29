@@ -18,6 +18,10 @@ gcp := "--project=" + project + " --region=us-central1"
 export CLOUDSDK_PYTHON := env("CLOUDSDK_PYTHON", if path_exists("/opt/homebrew/bin/python3.13") == "true" { "/opt/homebrew/bin/python3.13" } else { "" })
 # the BigQuery client's default DNS resolver fails from the laptop
 export GRPC_DNS_RESOLVER := "native"
+# MLflow signs in with its own copy of your Google login (just mlflow-login, once), kept apart from
+# gcloud's usual one: Cloud Run accepts only a login issued to gcloud itself, and other Google tools
+# (an editor plugin, say) can swap theirs into the usual one. app/backend/serving.py uses it too.
+export PM_MLFLOW_GCLOUD := env("PM_MLFLOW_GCLOUD", home_directory() / ".config" / "gcloud-portfolio-manager")
 
 # list the recipes
 default:
@@ -33,10 +37,12 @@ up:
     #!/usr/bin/env zsh
     set -u
     holder=$(lsof -nP -t -iTCP:5055 -sTCP:LISTEN 2>/dev/null | head -1)
-    if [[ -z $holder ]]; then
-        gcloud run services proxy mlflow {{ gcp }} --port=5055 &
+    if [[ -z $holder ]] && {{ just_executable() }} --justfile {{ justfile() }} _mlflow-signed-in; then
+        CLOUDSDK_CONFIG=$PM_MLFLOW_GCLOUD gcloud run services proxy mlflow {{ gcp }} --port=5055 &
         proxy=$!
         trap 'kill $proxy 2>/dev/null' EXIT INT TERM
+    elif [[ -z $holder ]]; then
+        echo "MLflow proxy: not started, so the MLflow UI and the trained models are unavailable."
     elif [[ $(ps -o comm= -p $holder) == *cloud-run-proxy ]]; then
         echo "MLflow proxy: already running on http://127.0.0.1:5055"
     else
@@ -46,8 +52,12 @@ up:
 
 # only the MLflow UI, at http://127.0.0.1:5055
 [no-exit-message]
-mlflow:
-    gcloud run services proxy mlflow {{ gcp }} --port=5055
+mlflow: _mlflow-signed-in
+    CLOUDSDK_CONFIG=$PM_MLFLOW_GCLOUD gcloud run services proxy mlflow {{ gcp }} --port=5055
+
+# one-time: the Google login MLflow uses, apart from gcloud's usual one (a browser opens: pick your GCP account)
+mlflow-login:
+    CLOUDSDK_CONFIG=$PM_MLFLOW_GCLOUD gcloud auth login
 
 # lint, tests and the frontend type check
 check:
@@ -133,6 +143,11 @@ ml-release: check
     perl -pi -e "s/^vol_pipeline_image_tag\s*=.*/vol_pipeline_image_tag = \"$tag\"/" pipeline/gcp/images.auto.tfvars
     {{ just_executable() }} --justfile {{ justfile() }} deploy-gcp
     echo "Commit pipeline/gcp/images.auto.tfvars to record the release ($tag)."
+
+[no-exit-message]
+_mlflow-signed-in:
+    @[[ -n $(CLOUDSDK_CONFIG=$PM_MLFLOW_GCLOUD gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null) ]] \
+        || { echo "MLflow: no login of its own yet, run just mlflow-login (once)"; exit 1; }
 
 _aws-signed-in:
     @aws sts get-caller-identity >/dev/null 2>&1 || { echo "AWS: signed out, run aws login"; exit 1; }

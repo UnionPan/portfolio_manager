@@ -134,3 +134,40 @@ def test_served_source_puts_the_champion_next_to_ewma() -> None:
     assert set(champ["model_version"]) == {"7"} and (champ["as_of"] == rng[-1]).all() and (f["lag"] == 1).all()
     assert champ.groupby("horizon")["forecast_var"].first().to_dict() == {h: 0.01 * h for h in vol.cv.HORIZONS}
     assert vol.mon.champion_variant(f) == "har_sector"            # what the tab shows as the champion
+
+
+def test_the_direct_connection_signs_in_with_mlflows_own_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the proxy, the identity token comes from MLflow's own gcloud login (just mlflow-login);
+    the usual login may be one Cloud Run rejects (an editor plugin's). Before that login exists,
+    the usual one is the fallback."""
+    import subprocess
+
+    from app.backend import serving
+
+    def offline(*_a, **_k):
+        raise serving.requests.ConnectionError("no proxy")
+
+    own = tmp_path / "gcloud-mlflow"
+    logged_in = {"own": False}
+    calls: list[Path | None] = []
+
+    def fake_gcloud(*args: str, config: Path | None = None) -> str:
+        if args[0] == "run":
+            return "https://mlflow.example.run.app"
+        calls.append(config)
+        if config is not None and not logged_in["own"]:
+            raise subprocess.CalledProcessError(1, "gcloud", stderr="You do not currently have an active account selected.")
+        return "own-token" if config is not None else "usual-token"
+
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
+    monkeypatch.setenv("MLFLOW_TRACKING_TOKEN", "before")            # restored after the test
+    monkeypatch.setattr(serving.requests, "get", offline)
+    monkeypatch.setattr(serving, "_gcloud", fake_gcloud)
+    monkeypatch.setenv("PM_MLFLOW_GCLOUD", str(own))
+
+    assert serving.Connection().uri() == "https://mlflow.example.run.app"
+    assert calls == [own, None] and serving.os.environ["MLFLOW_TRACKING_TOKEN"] == "usual-token"
+    logged_in["own"] = True
+    calls.clear()
+    serving.Connection().uri()
+    assert calls == [own] and serving.os.environ["MLFLOW_TRACKING_TOKEN"] == "own-token"

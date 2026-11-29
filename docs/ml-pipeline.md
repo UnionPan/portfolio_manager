@@ -51,10 +51,17 @@ An earnings-calendar feature is the obvious next step.
 ## Watching it
 
 **MLflow UI.** Start the proxy (it attaches your Google login) and open http://127.0.0.1:5055.
-`just up` starts it with the dashboard; `just mlflow` starts only the proxy:
+`just up` starts it with the dashboard; `just mlflow` starts only the proxy.
+
+The proxy signs in with its own copy of your Google login, in `~/.config/gcloud-portfolio-manager` (`PM_MLFLOW_GCLOUD` moves it).
+Run `just mlflow-login` once to create it: a browser opens, and you pick your GCP account.
+It is kept apart from gcloud's usual login because Cloud Run accepts only a login issued to gcloud itself.
+Other Google tools can swap their own login into the usual folder: on 2026-11-29 the Google Antigravity editor plugin did, and every request got 401 "The access token could not be verified".
+By hand, the proxy is:
 
 ```bash
-gcloud run services proxy mlflow --region=us-central1 --project=portfolio-manager-lake --port=5055
+CLOUDSDK_CONFIG=~/.config/gcloud-portfolio-manager \
+  gcloud run services proxy mlflow --region=us-central1 --project=portfolio-manager-lake --port=5055
 ```
 
 - *Experiments -> vol-forecast:* one row per training job (`train-<last session>`); expand it for the two HAR runs.
@@ -127,7 +134,7 @@ The backend resolves `vol-har@champion` to a version, downloads that version's f
 It asks the model for each horizon in turn, giving it the last 60 sessions of bars.
 It checks the alias again every 30 minutes: a promotion or a rollback reaches the dashboard without a restart.
 If MLflow can't be reached it serves the last version it loaded, from the cache, and the tab says so.
-It finds MLflow through the proxy on 127.0.0.1:5055 when that is running, else the Cloud Run service with an identity token from your gcloud login.
+It finds MLflow through the proxy on 127.0.0.1:5055 when that is running, else the Cloud Run service with an identity token from MLflow's own login (the usual gcloud login until `just mlflow-login` has run).
 
 **The Volatility tab.** `portfolio-manager start`, then **Volatility**.
 The horizon picker (1, 3, 5, 10 or 21 sessions) switches every number below to that horizon's forecasts and window.

@@ -60,8 +60,17 @@ class Served:
     checked_at: float                # monotonic time the alias was last resolved
 
 
-def _gcloud(*args: str) -> str:
-    return subprocess.run(["gcloud", *args], capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+def mlflow_gcloud_config() -> Path:
+    """The gcloud folder holding MLflow's own Google login (`just mlflow-login`), apart from the
+    usual one: Cloud Run takes only a login issued to gcloud itself, and other Google tools can swap
+    theirs into the usual folder. The justfile's PM_MLFLOW_GCLOUD has the same default."""
+    return Path(os.environ.get("PM_MLFLOW_GCLOUD") or Path.home() / ".config" / "gcloud-portfolio-manager")
+
+
+def _gcloud(*args: str, config: Path | None = None) -> str:
+    env = {**os.environ, "CLOUDSDK_CONFIG": str(config)} if config else None
+    return subprocess.run(["gcloud", *args], capture_output=True, text=True, check=True, timeout=60,
+                          env=env).stdout.strip()
 
 
 class Connection:
@@ -85,7 +94,11 @@ class Connection:
             self._url = _gcloud("run", "services", "describe", name, f"--region={region}", f"--project={project}",
                                 "--format=value(status.url)")
         if self._token_at is None or self._clock() - self._token_at > TOKEN_SECONDS:
-            os.environ["MLFLOW_TRACKING_TOKEN"] = _gcloud("auth", "print-identity-token")
+            try:
+                token = _gcloud("auth", "print-identity-token", config=mlflow_gcloud_config())
+            except subprocess.CalledProcessError:        # no login of its own yet (just mlflow-login)
+                token = _gcloud("auth", "print-identity-token")
+            os.environ["MLFLOW_TRACKING_TOKEN"] = token
             self._token_at = self._clock()
         return self._url
 
