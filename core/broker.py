@@ -343,6 +343,11 @@ class RobinhoodClient:
         """
         self.login()
         raw = self._rh.build_holdings() or {}
+        # Robinhood also lists positions closed out to zero shares (seen 2026-11-29): not holdings
+        closed = sorted(t for t, i in raw.items() if abs(float(i.get("quantity", 0) or 0)) <= _SHARES_EPS)
+        if closed:
+            logger.info(f"Robinhood lists {len(closed)} positions with zero shares, left out: {', '.join(closed)}")
+            raw = {t: i for t, i in raw.items() if t not in closed}
         if not raw:
             return pd.DataFrame(
                 columns=[

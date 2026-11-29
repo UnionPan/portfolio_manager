@@ -87,6 +87,17 @@ def test_get_holdings_returns_normalized_dataframe(fake_rh: MagicMock) -> None:
     assert df.iloc[1]["unrealized_pnl_pct"] == pytest.approx(295 / 1705)
 
 
+def test_get_holdings_leaves_out_positions_closed_to_zero_shares(fake_rh: MagicMock) -> None:
+    closed = {**_sample_holdings()["AAPL"], "quantity": "0.00000000", "average_buy_price": "0.0000",
+              "equity": "0.00", "name": "Closed Co"}
+    fake_rh.build_holdings.return_value = {**_sample_holdings(), "NVDA": closed}
+    client = RobinhoodClient()
+    client._logged_in = True
+    assert client.get_holdings()["ticker"].tolist() == ["VTI", "AAPL"]
+    fake_rh.build_holdings.return_value = {"NVDA": closed}
+    assert client.get_holdings().empty
+
+
 def test_get_holdings_empty_returns_empty_frame_not_error(fake_rh: MagicMock) -> None:
     fake_rh.build_holdings.return_value = {}
     client = RobinhoodClient()
