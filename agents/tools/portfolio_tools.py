@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -85,11 +86,7 @@ def _snapshot(positions_path: Path) -> dict[str, Any]:
     missing = [t for t in tickers if t not in prices]
     # Positions without a quote can't be valued; weights/MV cover the priced
     # subset and `missing` is surfaced to callers.
-    priced = Portfolio(
-        positions=[p for p in port.positions if p.ticker in prices],
-        cash=port.cash,
-        as_of=port.as_of,
-    ) if missing else port
+    priced = replace(port, positions=[p for p in port.positions if p.ticker in prices]) if missing else port
     weights_all = priced.weights(prices)
     market_value = priced.market_value(prices)
     return {
@@ -208,7 +205,7 @@ def _make_tools(positions_path: Path, proposal_dir: Path,
         port: Portfolio = snap["portfolio"]
         live = _live_prices(snap, live_quotes)
         prices, prev = live["prices"], live["prev"]
-        priced = Portfolio(positions=[p for p in port.positions if p.ticker in prices], cash=port.cash, as_of=port.as_of)
+        priced = replace(port, positions=[p for p in port.positions if p.ticker in prices])
         pnl = priced.unrealized_pnl(prices) if prices else pd.Series(dtype=float)
         day = {p.ticker: p.shares * (prices[p.ticker] - prev[p.ticker])
                for p in priced.positions if p.ticker in prev}
@@ -222,6 +219,7 @@ def _make_tools(positions_path: Path, proposal_dir: Path,
             "day_pnl": _round(sum(day.values()), 2) if day else None,
             "market_value": _round(priced.market_value(prices), 2),
             "cash": _round(port.cash, 2),
+            "options_value": _round(port.options_value, 2),   # the open options at the last sync's marks
             "n_positions": len(port.positions),
             "weights": _round_weights(priced.weights(prices)),
             "unrealized_pnl": {k: _round(v, 2) for k, v in pnl.items()},

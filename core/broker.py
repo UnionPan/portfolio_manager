@@ -431,6 +431,30 @@ class RobinhoodClient:
         logger.warning("no equity and market value in the portfolio profile; using the account's cash field")
         return self.get_cash()
 
+    def options_value(self) -> float:
+        """The account's open options at Robinhood's marks, in dollars, short ones negative: the
+        options line of the account value the Robinhood app shows. Read-only.
+
+        Raises when an option has no mark: leaving it out would misstate the account."""
+        self.login()
+        account = self.get_account_profile().get("account_number")       # the account the holdings come from
+        held = self._rh.options.get_open_option_positions(account_number=account) or []
+        total = 0.0
+        for p in held:
+            quantity = float(p.get("quantity") or 0)
+            if abs(quantity) <= _SHARES_EPS:
+                continue
+            data = self._rh.options.get_option_market_data_by_id(p["option_id"])
+            data = data[0] if isinstance(data, list) and data else data
+            try:
+                mark = float((data or {})["adjusted_mark_price"])
+            except (KeyError, TypeError, ValueError):
+                raise RuntimeError(f"Robinhood has no mark for the {p.get('chain_symbol')} option expiring "
+                                   f"{p.get('expiration_date')}, so the account value can't be stated") from None
+            side = -1.0 if p.get("type") == "short" else 1.0
+            total += side * quantity * float(p.get("trade_value_multiplier") or 100) * mark
+        return total
+
     def refresh_positions_csv(
         self,
         path: str | Path | None = None,
@@ -438,9 +462,10 @@ class RobinhoodClient:
     ) -> Path:
         """Write current Robinhood holdings to positions.csv in our schema.
 
-        The schema is (ticker, shares, cost_basis, acquired, cash, as_of) —
+        The schema is (ticker, shares, cost_basis, acquired, cash, options_value, as_of) —
         same as `data/positions/positions.csv.example`. `acquired` is left
         blank because robin_stocks's build_holdings doesn't expose lot dates.
+        `options_value` is the open options at Robinhood's marks (see options_value()).
 
         Returns the path written.
         """
@@ -452,6 +477,7 @@ class RobinhoodClient:
 
         holdings = self.get_holdings()
         cash = self.reconciled_cash() if include_cash else 0.0
+        options = self.options_value()
         today = date.today().isoformat()
 
         out = pd.DataFrame(
@@ -462,21 +488,23 @@ class RobinhoodClient:
                 "acquired": "",
             }
         )
-        # Broadcast cash + as_of into the first row only (our from_csv reads it there).
+        # Broadcast cash, the options' value and as_of into the first row only (our from_csv reads them there).
         out["cash"] = ""
+        out["options_value"] = ""
         out["as_of"] = ""
         if len(out) > 0:
             out.loc[0, "cash"] = f"{cash:.2f}"
+            out.loc[0, "options_value"] = f"{options:.2f}"
             out.loc[0, "as_of"] = today
         else:
-            # No holdings — still emit a row so cash is preserved.
+            # No holdings — still emit a row so cash and the options are preserved.
             out = pd.DataFrame(
                 [{"ticker": "", "shares": 0, "cost_basis": 0, "acquired": "",
-                  "cash": f"{cash:.2f}", "as_of": today}]
+                  "cash": f"{cash:.2f}", "options_value": f"{options:.2f}", "as_of": today}]
             )
 
         out.to_csv(path, index=False)
-        logger.info(f"wrote {len(holdings)} positions + ${cash:,.2f} cash to {path}")
+        logger.info(f"wrote {len(holdings)} positions + ${cash:,.2f} cash + ${options:,.2f} of options to {path}")
         return path
 
     # ---- History (for performance attribution, Phase 2) -------------- #

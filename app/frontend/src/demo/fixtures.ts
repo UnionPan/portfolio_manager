@@ -52,6 +52,7 @@ export const demoHoldings: Holdings = {
   as_of: "2026-07-02",
   market_value: 248650,
   cash: 12432.5,
+  options_value: 0,
   n_positions: 7,
   weights: {
     AAPL: 0.182,

@@ -365,6 +365,42 @@ def test_cash_counts_a_sale_made_after_the_close(fake_rh: MagicMock, tmp_path: P
     assert Portfolio.from_csv(tmp_path / "positions.csv").cash == pytest.approx(cash_at_close + proceeds)
 
 
+def _option(symbol: str, side: str, quantity: str, option_id: str) -> dict:
+    return {"chain_symbol": symbol, "type": side, "quantity": quantity, "option_id": option_id,
+            "trade_value_multiplier": "100.0000", "expiration_date": "2027-03-19"}
+
+
+def test_options_value_is_the_open_options_at_robinhoods_marks(fake_rh: MagicMock, tmp_path: Path) -> None:
+    """Short options count negative, at quantity x 100 x the adjusted mark, from the holdings'
+    account only; the csv carries the total next to cash (2026-11-29: three short puts, -$2,380)."""
+    fake_rh.build_holdings.return_value = _sample_holdings()
+    fake_rh.load_account_profile.return_value = {"account_number": "ACCT-TEST"}
+    fake_rh.load_portfolio_profile.return_value = {"equity": "30000.00", "market_value": "25000.00"}
+    fake_rh.options.get_open_option_positions.return_value = [
+        _option("NBIS", "short", "1.0000", "a"), _option("SNDK", "short", "2.0000", "b"),
+        _option("AEHR", "long", "1.0000", "c"), _option("MU", "short", "0.0000", "d")]   # a closed one
+    marks = {"a": "10.35", "b": "9.10", "c": "4.35"}
+    fake_rh.options.get_option_market_data_by_id.side_effect = lambda i: [{"adjusted_mark_price": marks[i]}]
+    client = RobinhoodClient()
+    client._logged_in = True
+    expected = -1035.0 - 1820.0 + 435.0
+    assert client.options_value() == pytest.approx(expected)
+    fake_rh.options.get_open_option_positions.assert_called_with(account_number="ACCT-TEST")
+    client.refresh_positions_csv(path=tmp_path / "positions.csv")
+    book = Portfolio.from_csv(tmp_path / "positions.csv")
+    assert (book.cash, book.options_value) == (pytest.approx(5000.0), pytest.approx(expected))
+
+
+def test_options_value_refuses_to_guess_without_a_mark(fake_rh: MagicMock) -> None:
+    fake_rh.load_account_profile.return_value = {"account_number": "ACCT-TEST"}
+    fake_rh.options.get_open_option_positions.return_value = [_option("NBIS", "short", "1.0000", "a")]
+    fake_rh.options.get_option_market_data_by_id.return_value = None      # Robinhood's instrument lookup failed
+    client = RobinhoodClient()
+    client._logged_in = True
+    with pytest.raises(RuntimeError, match="no mark for the NBIS option"):
+        client.options_value()
+
+
 def test_cash_falls_back_to_the_account_field_without_a_portfolio_profile(fake_rh: MagicMock) -> None:
     fake_rh.load_portfolio_profile.return_value = {}
     fake_rh.load_account_profile.return_value = {"cash": "-250.00"}

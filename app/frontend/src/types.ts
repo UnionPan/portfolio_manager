@@ -4,8 +4,9 @@ export interface Holdings {
   as_of: string;
   market_value: number;
   cash: number;
+  options_value: number;                    // open options at Robinhood's marks from the last sync, shorts negative; in market_value
   n_positions: number;
-  weights: Record<string, number>;          // shares of the account value; CASH included, shorts negative
+  weights: Record<string, number>;          // shares of the account value, shorts negative; CASH is cash plus the options' value
   unrealized_pnl: Record<string, number | null>;   // null when the cost basis is unknown
   day_change: Record<string, number>;       // $ per position since the prior session's close
   sectors?: Record<string, string>;         // FactSet sector, from the universe catalog (pipeline/universe.csv)

@@ -43,13 +43,14 @@ def main() -> int:
 
     holdings = client.get_holdings()
     cash = client.reconciled_cash()
+    options = client.options_value()
     profile_cash = client.get_cash()
 
-    print(f"\n  {len(holdings)} positions, ${cash:,.2f} cash")
+    print(f"\n  {len(holdings)} positions, ${cash:,.2f} cash, ${options:,.2f} of options at Robinhood's marks")
     if abs(cash - profile_cash) >= 0.01:
-        print(f"  (the account profile's cash is ${profile_cash:,.2f}; positions.csv uses ${cash:,.2f} so that "
-              f"positions + cash equal Robinhood's account value: the ${cash - profile_cash:+,.2f} is mostly "
-              f"short-sale proceeds)")
+        print(f"  (the account profile's cash is ${profile_cash:,.2f}: it leaves out unsettled sales and short-sale "
+              f"proceeds. positions.csv uses ${cash:,.2f}, Robinhood's own split, so that positions + options + cash "
+              f"equal the account value)")
     unknown = holdings.loc[holdings["cost_basis"].isna(), "ticker"].tolist() if len(holdings) else []
     if unknown:
         print(f"  No cost basis for {', '.join(unknown)}: Robinhood reports none for shorts and the order history "

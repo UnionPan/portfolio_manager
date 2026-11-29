@@ -1,13 +1,15 @@
-ticker,shares,cost_basis,acquired,cash,as_of
+ticker,shares,cost_basis,acquired,cash,options_value,as_of
 # Replace these placeholder rows with your actual Robinhood positions.
 # - ticker:     the symbol (e.g. AAPL, VTI). Case-insensitive.
 # - shares:     share count (fractional OK).
 # - cost_basis: average cost per share in USD.
 # - acquired:   YYYY-MM-DD of the lot. Optional — leave blank if unknown.
 # - cash:       USD cash balance. Only read from the first data row.
+# - options_value: USD value of open options at their marks, short ones negative. Optional;
+#                only read from the first data row.
 # - as_of:      date this snapshot was taken. Only read from the first data row.
 #
 # To export from Robinhood: Account → Reports → Account statement.
 # Or just edit this file by hand whenever you rebalance.
-AAPL,10,170.50,2024-01-15,5000.00,2026-05-18
-VTI,25,235.00,2024-03-02,,
+AAPL,10,170.50,2024-01-15,5000.00,,2026-05-18
+VTI,25,235.00,2024-03-02,,,

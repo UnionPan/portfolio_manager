@@ -13,7 +13,7 @@ function syncedAt(iso: string): string {
     : `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`;
 }
 
-/** The masthead tape: the account right now (value, today's move, open P&L, leverage, margin). */
+/** The masthead tape: the account right now (value, today's move, open P&L, leverage, margin, options). */
 export default function Tape() {
   const h = useAsync(() => api.holdings(), []);
   const s = useAsync(() => api.positionsSync(), []);
@@ -53,6 +53,14 @@ export default function Tape() {
         <span className="item"><span className="k">Margin</span><span className="v neg">{usd(-d.cash)}</span></span>
       ) : (
         <span className="item"><span className="k">Cash</span><span className="v">{usd(d.cash)}</span></span>
+      )}
+      {d.options_value !== 0 && (
+        <>
+          <span className="sep">◆</span>
+          <span className="item" title="Open options at Robinhood's marks when positions were last pulled">
+            <span className="k">Options</span><span className={`v ${d.options_value < 0 ? "neg" : ""}`}>{usd(d.options_value)}</span>
+          </span>
+        </>
       )}
       <span className="tape-source">{source}</span>
     </div>

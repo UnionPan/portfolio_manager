@@ -55,7 +55,10 @@ class Position:
 
 @dataclass
 class Portfolio:
-    """The user's portfolio: positions + uninvested cash.
+    """The user's portfolio: positions + uninvested cash + the open options' value.
+
+    The options are one dollar amount at Robinhood's marks from the last sync (`options_value`,
+    short ones negative): counted in the account value, held fixed like cash, not modeled as positions.
 
     Intentionally a small, dumb container. All analytics live in `core.risk`,
     `core.optimizer`, etc. — this class just holds state.
@@ -64,15 +67,16 @@ class Portfolio:
     positions: list[Position] = field(default_factory=list)
     cash: float = 0.0
     as_of: date | None = None
+    options_value: float = 0.0
 
     # ---- Construction ---------------------------------------------------- #
 
     @classmethod
     def from_csv(cls, path: str | Path) -> Portfolio:
         """Load a portfolio from a CSV with columns:
-        ticker, shares, cost_basis, [acquired], [cash], [as_of].
+        ticker, shares, cost_basis, [acquired], [cash], [options_value], [as_of].
 
-        `cash` and `as_of` are read from the first row (broadcast — they
+        `cash`, `options_value` and `as_of` are read from the first row (broadcast — they
         describe the portfolio, not a position). Subsequent rows ignore them.
         A row with zero shares (a closed or merely watched name) holds nothing and is skipped.
         """
@@ -101,12 +105,14 @@ class Portfolio:
             )
 
         cash = float(df.iloc[0]["cash"]) if "cash" in df.columns else 0.0
+        options = df.iloc[0].get("options_value") if "options_value" in df.columns else None
+        options_value = float(options) if pd.notna(options) else 0.0
         as_of = (
             pd.to_datetime(df.iloc[0]["as_of"]).date()
             if "as_of" in df.columns and pd.notna(df.iloc[0].get("as_of"))
             else None
         )
-        return cls(positions=positions, cash=cash, as_of=as_of)
+        return cls(positions=positions, cash=cash, as_of=as_of, options_value=options_value)
 
     # ---- Views ----------------------------------------------------------- #
 
@@ -126,12 +132,13 @@ class Portfolio:
         """Mark-to-market the portfolio. `prices` maps ticker → last price."""
         if isinstance(prices, pd.Series):
             prices = prices.to_dict()
-        return sum(p.shares * prices[p.ticker] for p in self.positions) + self.cash
+        return sum(p.shares * prices[p.ticker] for p in self.positions) + self.cash + self.options_value
 
     def weights(self, prices: dict[str, float] | pd.Series) -> pd.Series:
         """Current allocation as fractions of total market value (incl. cash).
 
-        Returns a Series indexed by ticker (cash row included as `"CASH"`).
+        Returns a Series indexed by ticker, plus `"CASH"`: everything held at a fixed dollar
+        amount, the cash and the options' value.
         """
         if isinstance(prices, pd.Series):
             prices = prices.to_dict()
@@ -139,7 +146,7 @@ class Portfolio:
         if mv <= 0:
             raise ValueError("market value is non-positive; cannot compute weights")
         w = {p.ticker: p.shares * prices[p.ticker] / mv for p in self.positions}
-        w["CASH"] = self.cash / mv
+        w["CASH"] = (self.cash + self.options_value) / mv
         return pd.Series(w).sort_values(ascending=False)
 
     def unrealized_pnl(self, prices: dict[str, float] | pd.Series) -> pd.Series:

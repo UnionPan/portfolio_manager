@@ -20,14 +20,14 @@ function extendedSession(iso: string): string {
 }
 
 /** Which prices the account value uses, as the Robinhood app would show them. */
-function pricedLine(h: Holdings): string {
-  if (h.price_source === "extended" && h.priced_at) return `positions + cash · ${extendedSession(h.priced_at)}, ${when(h.priced_at)}`;
-  if (h.price_source === "overnight" && h.priced_at) return `positions + cash · overnight, ${when(h.priced_at)}`;
-  if (h.price_source === "live" && h.priced_at) return `positions + cash · live, ${when(h.priced_at)}`;
-  const day = h.prices_date
-    ? new Date(`${h.prices_date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" })
+/** When the stocks in the account value were priced: the latest trade, or a daily close. */
+function pricedAt(h: Holdings): string | null {
+  if (h.price_source === "extended" && h.priced_at) return `${extendedSession(h.priced_at)}, ${when(h.priced_at)}`;
+  if (h.price_source === "overnight" && h.priced_at) return `overnight, ${when(h.priced_at)}`;
+  if (h.price_source === "live" && h.priced_at) return `live, ${when(h.priced_at)}`;
+  return h.prices_date
+    ? `at the ${new Date(`${h.prices_date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" })} close`
     : null;
-  return day ? `positions + cash · at the ${day} close` : "positions + cash";
 }
 
 function syncLine(s: PositionsSync): string {
@@ -71,6 +71,7 @@ export default function Account({
   const value = data.market_value;
   const pct = (x: number) => `${(x * 100).toFixed(0)}%`;
   const error = failure ?? sync?.error;
+  const priced = pricedAt(data);
   return (
     <div className="panel ov-account">
       <div className="ov-account-head">
@@ -88,7 +89,10 @@ export default function Account({
         <div>
           <div className="label">Account value</div>
           <div className="ov-big">{usd(value)}</div>
-          <div className="sub" title={data.price_note ?? undefined}>{pricedLine(data)}</div>
+          <div className="sub" title={data.price_note ?? undefined}>
+            {data.options_value !== 0 ? "stocks + options + cash" : "positions + cash"}
+            {priced && <><br />{priced}</>}
+          </div>
         </div>
         <div>
           <div className="label">Cash</div>
@@ -102,6 +106,11 @@ export default function Account({
         <div><dt>Gross</dt><dd>{pct(long + short)}</dd></div>
         <div><dt>Net</dt><dd>{pct(long - short)}</dd></div>
         <div><dt>Positions</dt><dd>{positions.length - nShort} long · {nShort} short</dd></div>
+        {data.options_value !== 0 && (
+          <div title="Open options at Robinhood's marks when positions were last pulled; counted in the account value">
+            <dt>Options</dt><dd className={data.options_value < 0 ? "neg" : ""}>{usd(data.options_value)} <span>{pct(data.options_value / value)}</span></dd>
+          </div>
+        )}
       </dl>
       {data.missing_prices.length > 0 && (
         <p className="error">No price for {data.missing_prices.join(", ")}: left out of the value.</p>
