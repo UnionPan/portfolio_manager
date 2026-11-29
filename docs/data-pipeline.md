@@ -195,7 +195,10 @@ aws lambda invoke --function-name pm-end-of-day --cli-binary-format raw-in-base6
 aws lambda invoke --function-name pm-macro /dev/stdout
 ```
 
-To change the universe, edit `pipeline/universe.csv` and run `npx aws-cdk@2 deploy` again.
+To change the universe, edit `pipeline/universe.csv` and deploy again.
+
+After the first deploy, `just deploy-aws` previews the changes (`cdk diff`), asks, then deploys; `just deploy` runs the checks, then both clouds.
+`just plan` previews both clouds without changing anything, and `just status` shows the alarms, the mirror, training, and when each lake table was last written.
 Add names freely; avoid deleting ones you have collected, so their history keeps no gaps.
 
 ## Operations
@@ -296,6 +299,9 @@ export GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token)   # your gclo
 terraform init && terraform plan && terraform apply
 ```
 
+After `terraform init`, `just plan` and `just deploy-gcp` run the plan and apply with the token set for you.
+The image tags live in `images.auto.tfvars`, which is committed; `just ml-release` updates the training image's.
+
 BigQuery schemas are generated from `pipeline/pm_pipeline/lake.py`: after changing a Parquet schema, run `python pipeline/gcp/schemas.py` and apply (a test fails if they drift).
 A new table needs its prefix added in three places: `MIRRORED_TABLES` in `pipeline/data_stack.py` (the AWS role), `local.tables` in `pipeline/gcp/main.tf`, and `TABLES` in `scripts/check_mirror.py`.
 
@@ -310,11 +316,11 @@ you / pipeline jobs --(Google credentials)--> gs://portfolio-manager-lake-mlflow
 ```
 
 - **Access:** only Google identities with `roles/run.invoker` (you, as project owner) can reach it; there is no public access. MLflow also rejects any Host header other than its own Cloud Run hostnames and the local proxy.
-- **Open the UI:** `gcloud run services proxy mlflow --region=us-central1 --project=portfolio-manager-lake --port=5055`, then http://127.0.0.1:5055. From Python: `mlflow.set_tracking_uri("http://127.0.0.1:5055")` while the proxy runs.
+- **Open the UI:** `just mlflow` (or `just up`, with the dashboard), which runs `gcloud run services proxy mlflow --region=us-central1 --project=portfolio-manager-lake --port=5055`; then http://127.0.0.1:5055. From Python: `mlflow.set_tracking_uri("http://127.0.0.1:5055")` while the proxy runs.
 - **Model files** go straight from the client to GCS (`--no-serve-artifacts`), so large checkpoints never pass through Cloud Run's request size limit. Clients therefore need Google credentials that can write the bucket: in this repo, `GOOGLE_APPLICATION_CREDENTIALS` in `.env` points at a personal-account credential file kept separate from any other (e.g. NYU) credentials:
   `CLOUDSDK_CONFIG=$HOME/.config/gcloud-pm gcloud auth application-default login`.
 - **Database:** the Postgres connection string exists only in Secret Manager (`mlflow-db-uri`); the server reads the latest version at start. To rotate the password or move to Cloud SQL: `gcloud secrets versions add mlflow-db-uri --data-file=- --project=portfolio-manager-lake`, then redeploy (or wait for the next cold start). Moving data: `pg_dump` / `pg_restore`.
-- **Upgrading MLflow:** change the version in `pipeline/gcp/mlflow/Dockerfile`, build with a new tag (`gcloud builds submit pipeline/gcp/mlflow --region=us-central1 --tag=us-central1-docker.pkg.dev/portfolio-manager-lake/containers/mlflow-server:<version>-r1`), set `mlflow_image_tag`, and `terraform apply`.
+- **Upgrading MLflow:** change the version in `pipeline/gcp/mlflow/Dockerfile`, build with a new tag (`gcloud builds submit pipeline/gcp/mlflow --region=us-central1 --tag=us-central1-docker.pkg.dev/portfolio-manager-lake/containers/mlflow-server:<version>-r1`), set `mlflow_image_tag` in `pipeline/gcp/images.auto.tfvars`, and `just deploy-gcp`.
 - **Cost:** $0 when idle (Cloud Run scales to zero; Neon's free plan sleeps after 5 minutes). Expect a few seconds' delay on the first request after idling.
 - **Background workers are off:** by default the MLflow 3 server also starts 8 processes for GenAI jobs (LLM judges, online scoring), about 300 MB each.
   They kept the instance near its memory limit and, with Cloud Run's throttled idle CPU, made `runs/search` and the UI's graphql calls hang until the 300 s timeout.

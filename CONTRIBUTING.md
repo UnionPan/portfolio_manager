@@ -37,6 +37,7 @@ under them, bugs included.
 3. Run the gates locally before committing:
 
 ```bash
+just check                   # ruff, pytest and the frontend type check, in one go
 pytest -q                    # full suite (should stay green)
 ruff check .                 # lint (notebooks are excluded by design)
 ruff format .                # formatting

@@ -8,9 +8,10 @@
 # "mlflow-db-uri", created by hand so it never touches Terraform state).
 # Switching to Cloud SQL later = new secret version + the Cloud SQL connector.
 #
-# Build the image before applying (Cloud Build, no local Docker):
-#   gcloud builds submit pipeline/gcp/mlflow --project=<project> \
-#     --tag=us-central1-docker.pkg.dev/<project>/containers/mlflow-server:<mlflow-version>
+# Build the image before applying (Cloud Build, no local Docker), then set mlflow_image_tag in
+# images.auto.tfvars:
+#   gcloud builds submit pipeline/gcp/mlflow --project=<project> --region=us-central1 \
+#     --tag=us-central1-docker.pkg.dev/<project>/containers/mlflow-server:<mlflow-version>-r<n>
 
 variable "mlflow_db_uri_secret_id" {
   description = "Secret Manager secret holding the Postgres connection string (created by hand)."
@@ -19,9 +20,8 @@ variable "mlflow_db_uri_secret_id" {
 }
 
 variable "mlflow_image_tag" {
-  description = "Tag of the mlflow-server image: <MLflow version>-r<image revision>."
+  description = "Tag of the mlflow-server image: <MLflow version>-r<image revision> (set in images.auto.tfvars)."
   type        = string
-  default     = "3.16.1-r2"
 }
 
 locals {

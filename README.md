@@ -110,10 +110,10 @@ core/      pure-Python quant library (data, risk, optimizer, online, backtest, .
 agents/    LLM tool-use agents (research, portfolio) + tools + evals
 app/       dashboard: backend/ (FastAPI) + frontend/ (Vite + React + TS)
 pm/        installable-app layer: config + the portfolio-manager CLI
-pipeline/  AWS data pipeline (CDK stack + Lambda collectors + universe.csv)
+pipeline/  data pipeline: AWS collectors (CDK) + GCP mirror, MLflow, training (pipeline/gcp)
 scripts/   process launchers + one-shot CLIs (e.g. refresh_positions, pipeline_setup)
 docs/      guides, roadmap, architecture, write-ups
-tests/     pytest (338 tests)
+tests/     pytest
 ```
 
 ## Robinhood (optional, read-only)
@@ -127,9 +127,11 @@ hand. See [docs/configuration.md](docs/configuration.md#connecting-to-robinhood-
 ## Development
 
 ```bash
-pytest -q            # full suite
-ruff check .         # lint (notebooks excluded by design)
+just check           # lint, tests, frontend type check
+just                 # every recipe: run, status, preview and deploy the clouds
 ```
+
+Or run the pieces directly: `pytest -q`, `ruff check .`. `just` is `brew install just`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 

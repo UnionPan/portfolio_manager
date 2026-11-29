@@ -9,14 +9,12 @@
 #
 # Forecasts are not published: the dashboard serves @champion itself (app/backend/serving.py).
 #
-# Build the image before applying (Cloud Build, no local Docker):
-#   gcloud builds submit . --config=pipeline/vol_pipeline/cloudbuild.yaml --region=us-central1 \
-#     --project=<project> --substitutions=_TAG=$(git rev-parse --short HEAD)
+# Release a new image with `just ml-release`: it builds the image with Cloud Build, tagged with
+# the commit, sets the tag in images.auto.tfvars and applies.
 
 variable "vol_pipeline_image_tag" {
-  description = "Tag of the vol-pipeline image: the short git commit it was built from."
+  description = "Tag of the vol-pipeline image: the short git commit it was built from (set in images.auto.tfvars)."
   type        = string
-  default     = "bf1ac7e"
 }
 
 locals {

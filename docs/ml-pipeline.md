@@ -50,7 +50,8 @@ An earnings-calendar feature is the obvious next step.
 
 ## Watching it
 
-**MLflow UI.** Start the proxy (it attaches your Google login) and open http://127.0.0.1:5055:
+**MLflow UI.** Start the proxy (it attaches your Google login) and open http://127.0.0.1:5055.
+`just up` starts it with the dashboard; `just mlflow` starts only the proxy:
 
 ```bash
 gcloud run services proxy mlflow --region=us-central1 --project=portfolio-manager-lake --port=5055
@@ -172,14 +173,9 @@ The image tag is the commit, and the run's `mlflow.source.git.commit` tag names 
 
 ## Changing things
 
-- **Model or job code:** change `core/volmodels.py` or `pipeline/vol_pipeline/`, run `pytest`, commit, then build an image tagged with the commit and point the jobs at it:
-
-  ```bash
-  gcloud builds submit . --config=pipeline/vol_pipeline/cloudbuild.yaml --region=us-central1 \
-    --project=portfolio-manager-lake --substitutions=_TAG=$(git rev-parse --short HEAD)
-  # set vol_pipeline_image_tag in pipeline/gcp/ml.tf to that tag, then:
-  cd pipeline/gcp && export GOOGLE_OAUTH_ACCESS_TOKEN=$(gcloud auth print-access-token) && terraform apply
-  ```
+- **Model or job code:** change `core/volmodels.py` or `pipeline/vol_pipeline/`, commit, then run `just ml-release`.
+  It runs the checks, refuses if `core/` or `pipeline/vol_pipeline/` has uncommitted changes, builds the image with Cloud Build tagged with the commit, sets that tag in `pipeline/gcp/images.auto.tfvars`, and applies (Terraform shows the plan and asks).
+  Commit `images.auto.tfvars` afterwards, so the repository names the image the jobs run.
 
   Each registered version carries its own copy of `volmodels.py`, so older versions keep predicting the way they were trained.
 - **Roll back a champion:** in the UI (Models -> vol-har -> version -> aliases) or `mlflow.MlflowClient().set_registered_model_alias("vol-har", "champion", "<version>")`.

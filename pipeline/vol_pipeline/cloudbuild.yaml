@@ -1,7 +1,5 @@
 # Build and push the vol-pipeline image, tagged with the git commit it was built from.
-#   gcloud builds submit . --config=pipeline/vol_pipeline/cloudbuild.yaml --region=us-central1 \
-#     --project=portfolio-manager-lake --substitutions=_TAG=$(git rev-parse --short HEAD)
-# Then set vol_pipeline_image_tag in pipeline/gcp (ml.tf) and terraform apply.
+# `just ml-release` runs this build, sets the tag in pipeline/gcp/images.auto.tfvars and applies.
 substitutions:
   _IMAGE: us-central1-docker.pkg.dev/${PROJECT_ID}/containers/vol-pipeline
 steps:
