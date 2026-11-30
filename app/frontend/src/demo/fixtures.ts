@@ -51,8 +51,10 @@ export const demoPositionsSync: PositionsSync = {
 export const demoHoldings: Holdings = {
   as_of: "2026-07-02",
   market_value: 248650,
-  cash: 12432.5,
-  options_value: 0,
+  // the Options tab's short put (2 QQQ 560P marked at 10.99): its premium is in the cash, its mark
+  // is a liability, and the weights' CASH is the two together, (14,630.5 − 2,198) / 248,650 = 5%
+  cash: 14630.5,
+  options_value: -2198,
   n_positions: 7,
   weights: {
     AAPL: 0.182,
