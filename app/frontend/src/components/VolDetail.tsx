@@ -13,6 +13,7 @@ import {
 import { api } from "../api";
 import type { VolOverview, VolPoint, VolRow } from "../types";
 import { useAsync } from "../useAsync";
+import { HelpMark, HelpText, useHelp } from "./Help";
 import { COL_AXIS, COL_DAILY, COL_GRID, COL_REALIZED, MODEL_LABEL, colorOf, fmtVol } from "./volFormat";
 
 const RANGES: { id: string; sessions: number | null }[] = [
@@ -118,17 +119,25 @@ export default function VolDetail({ symbol, overview, row }: {
   );
 
   const weight = row?.weight;
+  const help = useHelp();
   return (
     <div className="panel vol-detail">
       <h2>
         {symbol}
         <span className="vol-name"> · {row?.name ?? data?.name ?? ""} · {row?.theme || data?.theme || row?.sector || data?.sector || ""}</span>
+        <HelpMark open={help.open} onToggle={help.toggle} controls={help.id} />
         {weight != null && (
           <span className={`vol-pos ${weight < 0 ? "short" : ""}`}>
             {weight < 0 ? "short" : "long"} {Math.abs(weight * 100).toFixed(1)}%
           </span>
         )}
       </h2>
+      <HelpText id={help.id} open={help.open}>
+        Each forecast is plotted at the session it was made and covers the {overview.horizon}{" "}
+        {overview.horizon === 1 ? "session" : "sessions"} after the next close (when you would trade); the parchment line
+        is what those sessions turned out to be. Lines are the walk-forward backtest (each point from a model fit only on
+        earlier data); the dot is today's forecast, served by the champion.
+      </HelpText>
 
       <div className="vol-controls">
         <div className="chips">
@@ -200,12 +209,6 @@ export default function VolDetail({ symbol, overview, row }: {
               </ComposedChart>
             </ResponsiveContainer>
           </div>
-          <p className="chart-note">
-            {`Each forecast is plotted at the session it was made and covers the ${overview.horizon} ` +
-              `session${overview.horizon === 1 ? "" : "s"} after the next close (when you would trade); `}
-            the parchment line is what those sessions turned out to be. Lines are the walk-forward backtest
-            (each point from a model fit only on earlier data); the dot is today's forecast, served by the champion.
-          </p>
           <RecentTable points={data.points} champion={champion} horizon={overview.horizon} />
         </>
       )}

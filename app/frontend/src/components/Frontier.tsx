@@ -3,6 +3,7 @@ import { CartesianGrid, LabelList, ResponsiveContainer, Scatter, ScatterChart, T
 
 import { api } from "../api";
 import type { Frontier as FrontierData, FrontierParams, FrontierReturns, FrontierRisk } from "../types";
+import { Explained } from "./Help";
 
 // Bloomberg-ish terminal palette (warm amber on espresso).
 const COL_FRONTIER = "#e6b329";
@@ -141,12 +142,16 @@ export default function Frontier() {
     const minVar = [{ ...toPts([data.min_variance])[0], label: "Min variance" }];
     const account = [{ ...toPts([data.account])[0], label: `You ${data.account.leverage.toFixed(2)}x` }];
     const mix = data.mix ? [{ ...toPts([data.mix])[0], label: "Your mix at 1x" }] : [];
+    // the account and its mix sit on one line from cash, close together near 1x, and inside the frontier: the one
+    // farther out is labeled on its right, the other below it, both clear of the curve
+    const accountOut = mix.length === 0 || account[0].vol >= mix[0].vol;
     const allVol = [...curve, ...account, ...cml].map((p) => p.vol);
     const allRet = [...curve, ...account, ...cml].map((p) => p.ret);
     const xTicks = ticks(0, Math.max(...allVol));
     const yTicks = ticks(Math.min(0, ...allRet), Math.max(...allRet));
     // each label on its own side of its dot, so neighbours don't overprint
-    const label = (fill: string, side: "right" | "above-left" | "below" = "right") => (
+    type Side = "right" | "below" | "above-left";
+    const label = (fill: string, side: Side = "right") => (
       <LabelList dataKey="label" content={(p: unknown) => {
         const { x, y, value } = p as { x: number; y: number; value: string };
         const [dx, dy, anchor]: [number, number, "start" | "end"] = side === "above-left" ? [-8, -10, "end"] : side === "below" ? [8, 18, "start"] : [12, 4, "start"];
@@ -180,10 +185,10 @@ export default function Frontier() {
             {mix.length > 0 && (
               <Scatter data={mix} name="your mix" isAnimationActive={false}
                        shape={(p: unknown) => { const { cx, cy } = p as { cx: number; cy: number }; return <circle cx={cx} cy={cy} r={5} fill="none" stroke={COL_ACCOUNT} strokeWidth={1.6} />; }}>
-                {label(COL_ACCOUNT, "below")}
+                {label(COL_ACCOUNT, accountOut ? "below" : "right")}
               </Scatter>
             )}
-            <Scatter data={account} name="your account" fill={COL_ACCOUNT} isAnimationActive={false}>{label(COL_ACCOUNT)}</Scatter>
+            <Scatter data={account} name="your account" fill={COL_ACCOUNT} isAnimationActive={false}>{label(COL_ACCOUNT, accountOut ? "right" : "below")}</Scatter>
           </ScatterChart>
         </ResponsiveContainer>
       </div>
@@ -193,19 +198,22 @@ export default function Frontier() {
   const excluded = data ? Object.entries(data.not_modeled) : [];
   return (
     <div className="panel ov-frontier">
-      <h2>Efficient frontier · your tickers</h2>
+      <Explained head="Efficient frontier · your tickers">
+        Each point on the amber curve is a long-only mix of the tickers you hold, the least volatile for its expected return.
+        {data && (
+          <>
+            {" "}The dashed line runs from the risk-free rate ({pct(data.rf, 2)}) through the max-Sharpe mix; its slope
+            {data.cml ? ` is that mix's Sharpe ratio, ${data.cml.sharpe.toFixed(2)}` : " needs a ticker expected to beat cash"}; past
+            that point it means borrowing to hold more of the mix. Your account sits at its {data.account.leverage.toFixed(2)}x leverage
+            {data.account.sharpe != null ? ` (Sharpe ${data.account.sharpe.toFixed(2)})` : ""}; the hollow dot is the same positions without margin.
+          </>
+        )}
+      </Explained>
       {controls}
       {error && data && <p className="error">{error} (showing the last frontier)</p>}
       {body}
-      {data && (
-        <p className="chart-note">
-          Each point on the amber curve is a long-only mix of the tickers you hold, the least volatile for its expected return.
-          The dashed line runs from the risk-free rate ({pct(data.rf, 2)}) through the max-Sharpe mix; its slope
-          {data.cml ? ` is that mix's Sharpe ratio, ${data.cml.sharpe.toFixed(2)}` : " needs a ticker expected to beat cash"}; past
-          that point it means borrowing to hold more of the mix. Your account sits at its {data.account.leverage.toFixed(2)}x leverage
-          {data.account.sharpe != null ? ` (Sharpe ${data.account.sharpe.toFixed(2)})` : ""}; the hollow dot is the same positions without margin.
-          {excluded.length > 0 && ` Left out (under 3 months of history): ${excluded.map(([s, w]) => `${s} ${pct(w, 1)}`).join(", ")}.`}
-        </p>
+      {excluded.length > 0 && (
+        <p className="chart-note">Left out, under 3 months of history: {excluded.map(([s, w]) => `${s} ${pct(w, 1)}`).join(", ")}.</p>
       )}
     </div>
   );

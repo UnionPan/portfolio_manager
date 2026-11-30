@@ -4,6 +4,7 @@ import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Too
 import { api } from "../api";
 import type { DetectorHit, OptionsResearch as Research } from "../types";
 import { useAsync } from "../useAsync";
+import { Explained } from "./Help";
 import { COL_GATED, COL_PNL, fixed, niceTicks, pctOf, signed } from "./optionsFormat";
 import { COL_AXIS, COL_GRID } from "./volFormat";
 
@@ -20,14 +21,21 @@ function ForecastPanel({ r }: { r: Research }) {
     Math.min(...r.forecast.models.map((m) => get(m) ?? Infinity));
   return (
     <div className="panel">
-      <h2>Why the vol model missed the crash</h2>
+      <Explained head="Why the vol model missed the crash">
+        <p>
+          HAR, the vol pipeline’s model, forecasts from past realized variance only, so it trails every shock:
+          in October 2026 its month-ahead forecasts for the chip names rose from 58% to 65% while realized vol
+          went from 57% to 114%. Implied vol moves first. Adding it (HAR-IV) is what fixes most of the miss;
+          regime models (a two-state HMM, change-point detection, online refits) added nothing on top of it.
+        </p>
+        <p>
+          The forecast’s errors are far from normal: skew {fixed(r.forecast.errors.skew, 1)}, kurtosis{" "}
+          {fixed(r.forecast.errors.kurtosis, 0)} over {r.forecast.errors.n.toLocaleString()} sessions. The screen’s
+          P(profit) and tail loss draw on those errors directly.
+        </p>
+      </Explained>
       <p className="ox-text">
-        HAR, the vol pipeline’s model, forecasts from past realized variance only, so it trails every shock:
-        in October 2026 its month-ahead forecasts for the chip names rose from 58% to 65% while realized vol
-        went from 57% to 114%. Implied vol moves first. Adding it (HAR-IV) is what fixes most of the miss;
-        regime models (a two-state HMM, change-point detection, online refits) added nothing on top of it.
-        QLIKE below, SPY and QQQ, {r.forecast.horizon} sessions ahead, walk-forward since {r.forecast.start};
-        lower is better.
+        QLIKE, lower is better · SPY and QQQ, {r.forecast.horizon} sessions ahead · walk-forward since {r.forecast.start}
       </p>
       <div className="ox-scroll">
         <table className="ox-research">
@@ -53,11 +61,6 @@ function ForecastPanel({ r }: { r: Research }) {
           </tbody>
         </table>
       </div>
-      <p className="chart-note">
-        The forecast’s errors are far from normal: skew {fixed(r.forecast.errors.skew, 1)}, kurtosis{" "}
-        {fixed(r.forecast.errors.kurtosis, 0)} over {r.forecast.errors.n.toLocaleString()} sessions. The screen’s
-        P(profit) and tail loss draw on those errors directly.
-      </p>
     </div>
   );
 }
@@ -66,11 +69,20 @@ function DetectorPanel({ r }: { r: Research }) {
   const d = r.detector;
   return (
     <div className="panel">
-      <h2>The shock detector</h2>
+      <Explained head="The shock detector">
+        <p>
+          A CUSUM of daily surprises, the log of realized variance over its own quarterly average: it builds while
+          realized vol keeps running above that level and decays once vol rolls over.
+        </p>
+        <p>
+          Late on the 2026 chip crash: the indices only cracked in November, and the chip names’ October rise in vol was
+          steady enough to look like the new normal. No realized-vol detector caught it early; implied vol did, which
+          is why the forecast now uses it.
+        </p>
+      </Explained>
       <p className="ox-text">
-        A CUSUM of daily surprises, the log of realized variance over its own quarterly average: it builds while
-        realized vol keeps running above that level and decays once vol rolls over. At {fixed(d.threshold, 0)} it
-        pauses every strategy that collects premium. It was on {r.symbols.map((s) => `${pctOf(d.symbols[s].alarm_share)} of sessions for ${s}`).join(", ")}.
+        Pauses every premium seller at a reading of {fixed(d.threshold, 0)} · on for{" "}
+        {r.symbols.map((s) => `${pctOf(d.symbols[s].alarm_share)} of ${s} sessions`).join(", ")}
       </p>
       <div className="ox-scroll">
         <table className="ox-research">
@@ -107,11 +119,6 @@ function DetectorPanel({ r }: { r: Research }) {
           </tbody>
         </table>
       </div>
-      <p className="chart-note">
-        Late on the 2026 chip crash: the indices only cracked in November, and the chip names’ October rise in vol was
-        steady enough to look like the new normal. No realized-vol detector caught it early; implied vol did, which
-        is why the forecast now uses it.
-      </p>
     </div>
   );
 }
@@ -130,13 +137,22 @@ function StrategiesPanel({ r }: { r: Research }) {
   }, [data, s]);
   return (
     <div className="panel">
-      <h2>Strategy backtest · {r.symbols.join(" + ")}, weekly since {r.start}</h2>
-      <p className="ox-text">
-        Every library strategy entered every fifth session at the close, 21 sessions to expiry, held to expiry; priced on
-        today’s smile scaled by VIX or VXN, with half the bid-ask spread paid on every leg. Sharpe is annualized on
-        committed capital; drawdowns and stress windows are in units of each book’s own annual vol, so books of
-        different sizes compare.
-      </p>
+      <Explained head={`Strategy backtest · ${r.symbols.join(" + ")}, weekly since ${r.start}`}>
+        <p>
+          Every library strategy entered every fifth session at the close, 21 sessions to expiry, held to expiry; priced on
+          today’s smile scaled by VIX or VXN, with half the bid-ask spread paid on every leg. Sharpe is annualized on
+          committed capital; drawdowns and stress windows are in units of each book’s own annual vol, so books of
+          different sizes compare.
+        </p>
+        <p>
+          It is stylized: the lake has no option history, so every price comes from today’s smile shape;
+          trades overlap and the sample holds only six named stress episodes; and the detector’s quarterly
+          baseline was chosen after comparing several speeds, though the gain holds in both halves of the sample.
+          Ranking strategies by the forecast’s own expected P&amp;L, or by ridge and boosted-tree selectors, did worse
+          than the plain strategies, so the screen does not recommend by expected value.
+        </p>
+      </Explained>
+      <p className="ox-text">Stylized, not a track record: every price comes from today’s smile.</p>
       <div className="ox-scroll">
         <table className="ox-research ox-bt">
           <thead>
@@ -154,7 +170,8 @@ function StrategiesPanel({ r }: { r: Research }) {
           </thead>
           <tbody>
             {r.strategies.map((x) => (
-              <tr key={x.name} onClick={() => setPicked(x.name)} className={x.name === s.name ? "selected" : ""}>
+              <tr key={x.name} onClick={() => setPicked(x.name)} className={x.name === s.name ? "selected" : ""}
+                  title={`Chart ${x.label}`}>
                 <td>{x.label}</td>
                 <td>{fixed(x.static.sharpe)}</td>
                 <td className="strong">{x.gated_by_shock ? fixed(x.gated.sharpe) : ""}</td>
@@ -192,13 +209,6 @@ function StrategiesPanel({ r }: { r: Research }) {
             {s.gated_by_shock && <Line dataKey="gated" stroke={COL_GATED} strokeWidth={1.6} dot={false} isAnimationActive={false} />}
           </LineChart>
         </ResponsiveContainer>
-      </div>
-      <div className="callout">
-        Stylized, not a track record: the lake has no option history, so every price comes from today’s smile shape;
-        trades overlap and the sample holds only six named stress episodes; and the detector’s quarterly
-        baseline was chosen after comparing several speeds, though the gain holds in both halves of the sample.
-        Ranking strategies by the forecast’s own expected P&amp;L, or by ridge and boosted-tree selectors, did worse
-        than the plain strategies, so the screen does not recommend by expected value.
       </div>
     </div>
   );

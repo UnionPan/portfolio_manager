@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import type { EngineDecision, EngineOptions, EngineRow, EngineSpec } from "../types";
 import { useAsync } from "../useAsync";
+import { Explained, HelpMark, useHelp } from "./Help";
 
 // All weights and returns from the API are fractions; shown as percentages.
 function pct(x: number | null | undefined, digits = 1): string {
@@ -99,8 +100,9 @@ function Chips<T extends string | number>({ values, value, label, onChange }: {
   );
 }
 
-function ModelSelect({ label, value, models, onChange }: {
-  label: string; value: string; models: Record<string, string>; onChange: (v: string) => void;
+function ModelSelect({ label, value, models, explain, onChange }: {
+  label: string; value: string; models: Record<string, string>; explain: { open: boolean; id: string };
+  onChange: (v: string) => void;
 }) {
   return (
     <label className="opt-field">
@@ -108,7 +110,7 @@ function ModelSelect({ label, value, models, onChange }: {
       <select value={value} onChange={(e) => onChange(e.target.value)} title={models[value]}>
         {Object.keys(models).map((m) => <option key={m} value={m}>{m}</option>)}
       </select>
-      <span className="hint">{models[value]}</span>
+      <span className="hint" id={`${explain.id}-${label}`} hidden={!explain.open}>{models[value]}</span>
     </label>
   );
 }
@@ -145,6 +147,7 @@ function SpecPanel({ options, draft, setDraft, onRun, running, error }: {
   }));
   const invalid = typeof fromDraft(draft) === "string" ? (fromDraft(draft) as string) : null;
   const longShort = s.constraints.kind === "long_short";
+  const models = useHelp();
 
   return (
     <div className="panel opt-spec">
@@ -184,12 +187,16 @@ function SpecPanel({ options, draft, setDraft, onRun, running, error }: {
       </div>
 
       <div className="opt-row opt-models">
-        <span className="opt-key">Models</span>
-        <ModelSelect label="Volatility" value={s.vol_model} models={options.models.vol}
+        <span className="opt-key">
+          Models
+          <HelpMark open={models.open} onToggle={models.toggle}
+                    controls={["Volatility", "Correlation", "Expected returns"].map((l) => `${models.id}-${l}`).join(" ")} />
+        </span>
+        <ModelSelect label="Volatility" value={s.vol_model} models={options.models.vol} explain={models}
                      onChange={(vol_model) => set(() => ({ vol_model }))} />
-        <ModelSelect label="Correlation" value={s.corr_model} models={options.models.corr}
+        <ModelSelect label="Correlation" value={s.corr_model} models={options.models.corr} explain={models}
                      onChange={(corr_model) => set(() => ({ corr_model }))} />
-        <ModelSelect label="Expected returns" value={s.return_model} models={options.models.returns}
+        <ModelSelect label="Expected returns" value={s.return_model} models={options.models.returns} explain={models}
                      onChange={(return_model) => set(() => ({ return_model }))} />
       </div>
 
@@ -313,7 +320,7 @@ function SectorRisk({ d }: { d: EngineDecision }) {
   const max = Math.max(...d.risk_by_sector.map((x) => Math.abs(x.share)), 0.01);
   return (
     <div className="panel opt-sectors-risk">
-      <h2>Risk by sector</h2>
+      <Explained head="Risk by sector">Shares of the book's variance (Euler); a negative share is a hedge.</Explained>
       {d.risk_by_sector.map((x) => (
         <div key={x.sector} className="opt-bar-row" title={`${x.sector}: ${pct(x.share)} of modeled variance`}>
           <span className="opt-bar-label">{x.sector}</span>
@@ -323,7 +330,6 @@ function SectorRisk({ d }: { d: EngineDecision }) {
           <span className="opt-bar-value">{pct(x.share, 0)}</span>
         </div>
       ))}
-      <p className="chart-note">Shares of the book's variance (Euler); a negative share is a hedge.</p>
     </div>
   );
 }
@@ -333,11 +339,10 @@ function Accuracy({ d }: { d: EngineDecision }) {
   const h = d.summary.horizon;
   return (
     <div className="panel opt-accuracy">
-      <h2>How far to trust the risk number</h2>
-      <p className="opt-text">
-        Realized over reported variance at H={h} (1 is calibrated, above 1 means risk was understated).
-        Heavily hedged books run above 1: read their vol as a floor.
-      </p>
+      <Explained head="How far to trust the risk number">
+        Above 1, risk was understated. Heavily hedged books run above 1, so read their vol as a floor.
+      </Explained>
+      <p className="opt-text">Realized ÷ reported variance, H={h} · 1 is calibrated</p>
       <table className="opt-acc">
         <thead><tr><th>Books</th><th>Backtest 2020-26</th></tr></thead>
         <tbody>

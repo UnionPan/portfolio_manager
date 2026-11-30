@@ -208,6 +208,28 @@ textarea, input[type="text"] {
   color: var(--muted); background: rgba(187,138,35,0.07); border-radius: 2px; margin-top: 10px;
 }
 
+/* ---- "?" explanations: a card shows its numbers, the words wait behind a mark ---- */
+.help-mark {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 15px; height: 15px; margin: 0 0 0 7px; padding: 0; vertical-align: 1px;
+  border: 1px solid var(--rule-dark); border-radius: 50%; background: transparent; cursor: pointer;
+  color: var(--muted); font: 700 10px/1 var(--font-mono); letter-spacing: 0; text-transform: none;
+}
+.help-mark:hover { color: var(--ink); border-color: var(--ink); }
+.help-mark.on { background: var(--ink); border-color: var(--ink); color: var(--panel); }
+.help-mark:focus-visible { outline: 2px solid var(--ochre); outline-offset: 1px; }
+.help-keep { white-space: nowrap; }
+.help-text {
+  font-size: 12.5px; line-height: 1.5; color: var(--muted); max-width: 980px;
+  margin: 0 0 12px; padding: 1px 0 1px 10px; border-left: 2px solid var(--ochre);
+}
+.help-text p { margin: 0 0 6px; }
+.help-text p:last-child { margin-bottom: 0; }
+.callout .help-text { margin: 6px 0 2px; padding: 0; border-left: none; }
+/* headings laid out as flex rows space their items with `gap` already */
+.vol-detail h2 .help-mark { margin-left: 0; align-self: center; }
+.ox-say + .help-text { margin: -6px 0 14px; }
+
 /* ---- Console drawer (docked Jupyter) ------------------------------- */
 
 .console-drawer {

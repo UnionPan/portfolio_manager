@@ -54,6 +54,11 @@ mypy core agents pm          # types (optional but encouraged)
   plain; do not add AI/tool attribution trailers.
 - **Notebooks** are research artifacts, excluded from the lint gate. Keep runnable
   narrative there, not production logic.
+- **Dashboard words:** a card shows its numbers and at most one short line. Any longer
+  explanation (how to read a chart, how a number was made, its caveats) goes behind a
+  "?" mark: `Explained`, or `HelpMark` and `HelpText`, in
+  `app/frontend/src/components/Help.tsx`. Short definitions of a column or a figure
+  can be a hover `title` instead.
 
 ## The hard contract
 

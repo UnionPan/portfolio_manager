@@ -16,6 +16,7 @@ import {
 import { api } from "../api";
 import type { OptionLeg, OptionPosition, OptionsScreen, OptionsSymbols, OptionStrategy, Outlook } from "../types";
 import { useAsync } from "../useAsync";
+import { Explained } from "./Help";
 import OptionsResearch from "./OptionsResearch";
 import {
   COL_PNL, COL_PROB, COL_QUOTE, MODEL_NAME, dollars, fixed, niceTicks, pctOf, price, signed, strike,
@@ -261,39 +262,45 @@ function gateRecord(g: NonNullable<OptionsScreen["gate"]>): string {
          + ` (Sharpe ${signed(s0)} to ${signed(s1)}).`;
 }
 
+/** The verdict in a line, with any caveat about the backtest; the reasoning behind a "?". */
 function Verdict({ s }: { s: OptionsScreen }) {
   const sym = s.symbol;
   const g = s.gate;
   const gap = s.forecast_vol / s.atm_iv - 1;
   const [lo, hi] = s.backtest_days;
+  const caveat = s.untested === "symbol" ? `${sym} has no backtest of its own.`
+    : s.untested === "expiry" ? `This expiry is outside the backtest's ${lo} to ${hi} days.` : null;
   const untested = s.untested === "symbol"
-    ? ` ${sym} has no backtest of its own: it needs a vol index's history, which only SPY and QQQ have. On single
-       stocks the detector is also slow: in the October 2026 chip crash it switched on only after 25-56% falls.`
+    ? <p>The backtest needs a vol index's history, which only SPY and QQQ have. On single stocks the detector is also
+         slow: in the October 2026 chip crash it switched on only after 25-56% falls.</p>
     : s.untested === "expiry"
-      ? ` The backtest held trades about a month, so its record shows for expiries ${lo} to ${hi} days out; this one is ${s.days} days out.`
-      : "";
-  const gapNote = Math.abs(gap) >= 0.05
-    ? ` The model's vol (${pctOf(s.forecast_vol, 0)}) is ${gap > 0 ? "above" : "below"} what options imply
-       (${pctOf(s.atm_iv, 0)}). That does not make options ${gap > 0 ? "cheap" : "rich"}: in the backtest, trades
-       ranked by that gap did worse than ignoring it.`
-    : "";
-  if (s.alarm) {
-    return (
-      <div className="callout ox-verdict alarm">
-        <strong>Vol shock on {sym}: the trades that sell options are paused.</strong>{" "}
-        {sym} has been moving far more each day than its three-month norm, and the pause holds until that calms.
-        {g && ` ${gateRecord(g)}`}
-        {" "}The paused trades stay listed, greyed out.{untested}{gapNote}
-      </div>
-    );
-  }
+      ? <p>The backtest held trades about a month, so its record shows for expiries {lo} to {hi} days out; this one
+           is {s.days} days out.</p>
+      : null;
+  const gapNote = Math.abs(gap) >= 0.05 && (
+    <p>The model's vol ({pctOf(s.forecast_vol, 0)}) is {gap > 0 ? "above" : "below"} what options imply
+       ({pctOf(s.atm_iv, 0)}). That does not make options {gap > 0 ? "cheap" : "rich"}: in the backtest, trades ranked
+       by that gap did worse than ignoring it.</p>
+  );
+  const head = (
+    <>
+      <strong>{s.alarm ? `Vol shock on ${sym}: the trades that sell options are paused.` : `No vol shock on ${sym}: every trade is open.`}</strong>
+      {caveat && ` ${caveat}`}
+    </>
+  );
   return (
-    <div className="callout ox-verdict">
-      <strong>No vol shock on {sym}: every trade is open.</strong>{" "}
-      Pick the one that matches what you expect {sym} to do by {day(s.expiration, s.quoted_at.slice(0, 4))}. The chance
-      of profit and the worst-5% loss come from the vol model, counting its own past misses, so crash risk is in them.
-      {untested}{gapNote}
-    </div>
+    <Explained as="div" inside className={`callout ox-verdict ${s.alarm ? "alarm" : ""}`} head={head}>
+      {s.alarm ? (
+        <p>{sym} has been moving far more each day than its three-month norm, and the pause holds until that calms.
+           {g && ` ${gateRecord(g)}`} The paused trades stay listed, greyed out.</p>
+      ) : (
+        <p>Pick the trade that matches what you expect {sym} to do by {day(s.expiration, s.quoted_at.slice(0, 4))}. The
+           chance of profit and the worst-5% loss come from the vol model, counting its own past misses, so crash risk
+           is in them.</p>
+      )}
+      {untested}
+      {gapNote}
+    </Explained>
   );
 }
 
@@ -404,8 +411,8 @@ function Strategies({ s, outlook, onOutlook, selected, onSelect }: {
   );
 }
 
-/** The trade in a paragraph: what to open, what it collects or costs, where it pays, the odds. */
-function Described({ s, r }: { s: OptionsScreen; r: OptionStrategy }) {
+/** The trade in a line: what to open and what it collects or costs. */
+function tradeLine(s: OptionsScreen, r: OptionStrategy) {
   const when = day(s.expiration, s.quoted_at.slice(0, 4));
   const name = (l: OptionLeg) => `the ${strike(l.strike)} ${l.kind}`;
   const sells = r.legs.filter((l) => l.side === "sell").map(name);
@@ -413,6 +420,17 @@ function Described({ s, r }: { s: OptionsScreen; r: OptionStrategy }) {
   const acts = [sells.length ? `sell ${andList(sells)}` : "", buys.length ? `buy ${andList(buys)}` : ""]
     .filter(Boolean).join(" and ");
   const all = r.legs.length === 1 ? "expiring" : r.legs.length === 2 ? "both expiring" : "all expiring";
+  return (
+    <>
+      {r.paused && <><strong>Paused while the vol shock lasts.</strong>{" "}</>}
+      {acts.charAt(0).toUpperCase() + acts.slice(1)}, {all} {when}.{" "}
+      {r.credit ? <>You collect <strong>{dollars(r.premium)}</strong> up front.</> : <>It costs <strong>{dollars(r.premium)}</strong>.</>}
+    </>
+  );
+}
+
+/** The rest of the trade in words: the spread, where it pays, the odds, the capital. */
+function TradeWords({ s, r }: { s: OptionsScreen; r: OptionStrategy }) {
   const tail = tailDollars(r);
   const ties = {
     max_loss: `It ties up ${dollars(r.capital)}, its max loss.`,
@@ -420,18 +438,14 @@ function Described({ s, r }: { s: OptionsScreen; r: OptionStrategy }) {
     margin: `It ties up about ${dollars(r.capital)} of margin (a stylized 20% of the stock).`,
   }[r.capital_basis];
   return (
-    <p className="ox-say">
-      {r.paused && <><strong>Paused while the vol shock lasts.</strong>{" "}</>}
-      {acts.charAt(0).toUpperCase() + acts.slice(1)}, {all} {when}.{" "}
-      {r.credit
-        ? `You collect ${dollars(r.premium)} up front, about ${dollars(r.spread)} of it lost to the bid-ask spread.`
-        : `It costs ${dollars(r.premium)}, plus about ${dollars(r.spread)} of bid-ask spread.`}{" "}
+    <p>
+      {r.credit ? `About ${dollars(r.spread)} of the premium goes to the bid-ask spread.`
+                : `Add about ${dollars(r.spread)} of bid-ask spread.`}{" "}
       It makes money if {s.symbol} ends {zones(r, true)}
       {r.max_loss == null ? `; its loss has no limit if ${s.symbol} rises far.` : `; the most it can lose is ${dollars(r.max_loss)}.`}{" "}
-      The vol model gives it a <strong>{pctOf(r.pop)} chance of profit</strong>;{" "}
-      {tail < 0
-        ? <>over the model's worst 5% of outcomes it loses <strong>{dollars(-tail)}</strong> on average.</>
-        : <>even the model's worst 5% of outcomes average a gain of {dollars(tail)}.</>}{" "}
+      The vol model gives it a {pctOf(r.pop)} chance of profit;{" "}
+      {tail < 0 ? `over the model's worst 5% of outcomes it loses ${dollars(-tail)} on average.`
+                : `even the model's worst 5% of outcomes average a gain of ${dollars(tail)}.`}{" "}
       {ties}
     </p>
   );
@@ -482,7 +496,17 @@ function StrategyDetail({ s, row }: { s: OptionsScreen; row: OptionStrategy }) {
       </h2>
       <div className="ox-detail-body">
         <div>
-          <Described s={s} r={row} />
+          <Explained as="p" className="ox-say" head={tradeLine(s, row)}>
+            <TradeWords s={s} r={row} />
+            <p>
+              On the chart, the amber line is the trade's P&amp;L at expiry and the teal bars are how likely the vol model
+              makes each price ({pctOf(s.forecast_vol, 0)} vol, with the fat tails of its own past misses). Built as: {built}.
+              {bt && (
+                <> Backtest on SPY and QQQ: Sharpe {fixed(bt.sharpe)} as is{bt.gated ? `, ${fixed(bt.sharpe_gated)} with the shock pause` : ""};
+                  {" "}{pctOf(bt.win_rate)} of trades won.</>
+              )}
+            </p>
+          </Explained>
           <table className="ox-legs">
             <thead>
               <tr><th>Leg</th><th>Strike</th><th>Bid</th><th>Ask</th><th>Implied vol</th><th>Delta</th></tr>
@@ -517,14 +541,6 @@ function StrategyDetail({ s, row }: { s: OptionsScreen; row: OptionStrategy }) {
         </div>
         <div>
           <PayoffChart s={s} row={row} />
-          <p className="chart-note">
-            The amber line is the trade's P&amp;L at expiry; the teal bars are how likely the vol model makes each
-            price ({pctOf(s.forecast_vol, 0)} vol, with the fat tails of its own past misses). Built as: {built}.
-            {bt && (
-              <> Backtest on SPY and QQQ: Sharpe {fixed(bt.sharpe)} as is{bt.gated ? `, ${fixed(bt.sharpe_gated)} with the shock pause` : ""};
-                {" "}{pctOf(bt.win_rate)} of trades won.</>
-            )}
-          </p>
         </div>
       </div>
     </div>
@@ -538,7 +554,11 @@ function SmileChart({ s }: { s: OptionsScreen }) {
   const dot = quotes.length > 120 ? 10 : quotes.length > 60 ? 14 : 22;    // marker area: dense strikes, smaller dots
   return (
     <div className="panel ox-smile">
-      <h2>Implied vol by strike · {day(s.expiration, s.quoted_at.slice(0, 4))}</h2>
+      <Explained head={`Implied vol by strike · ${day(s.expiration, s.quoted_at.slice(0, 4))}`}>
+        Each dot is one option's implied vol, the swing its price assumes: puts below the price, calls above. Puts
+        usually cost more because they insure against a fall. The line is a smooth fit through the quotes within
+        about three expected moves of the price; farther out, quotes are thin.
+      </Explained>
       <div className="chart-terminal">
         <div className="term-head"><span>{s.symbol} ▸ IMPLIED VOL BY STRIKE · OUT OF THE MONEY</span><span>UNIT: %</span></div>
         <ResponsiveContainer width="100%" height={220}>
@@ -557,11 +577,6 @@ function SmileChart({ s }: { s: OptionsScreen }) {
           </ComposedChart>
         </ResponsiveContainer>
       </div>
-      <p className="chart-note">
-        Each dot is one option's implied vol, the swing its price assumes: puts below the price, calls above. Puts
-        usually cost more because they insure against a fall. The line is a smooth fit through the quotes within
-        about three expected moves of the price; farther out, quotes are thin.
-      </p>
     </div>
   );
 }
@@ -604,7 +619,8 @@ function PositionsTable({ rows, onPick }: { rows: OptionPosition[]; onPick: (sym
         </thead>
         <tbody>
           {rows.map((r) => (
-            <tr key={`${r.symbol}-${r.expiration}-${r.strike}-${r.kind}`} onClick={() => onPick(r.symbol)}>
+            <tr key={`${r.symbol}-${r.expiration}-${r.strike}-${r.kind}`} onClick={() => onPick(r.symbol)}
+                title={`Screen ${r.symbol}`}>
               <td>
                 <span className="ox-name">{r.symbol} {strike(r.strike)}{r.kind === "put" ? "P" : "C"}</span>
                 <span className="muted"> {r.expiration}</span>
@@ -623,10 +639,7 @@ function PositionsTable({ rows, onPick }: { rows: OptionPosition[]; onPick: (sym
           ))}
         </tbody>
       </table>
-      <p className="chart-note">
-        {assignment > 0 && <>If every short put were assigned the account would buy {dollars(assignment)} of stock. </>}
-        Click a contract to screen its underlying.
-      </p>
+      {assignment > 0 && <p className="chart-note">If every short put were assigned, the account would buy {dollars(assignment)} of stock.</p>}
     </>
   );
 }
