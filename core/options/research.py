@@ -110,15 +110,17 @@ def detector_timing(shock: pd.DataFrame, panel: pd.DataFrame) -> dict[str, Any]:
             i0 = int(np.searchsorted(g["date"].to_numpy(), np.datetime64(a)))
             i1 = int(np.searchsorted(g["date"].to_numpy(), np.datetime64(b), side="right"))
             seg = g.iloc[max(0, i0 - 10):i1]
-            peak = g["close"].iloc[max(0, i0 - 21):i0 + 1].max()
-            trough = seg["close"].min()
+            # each fall runs from the highest close since a month before the window: a rally inside
+            # the window raises that peak, so a fall is never positive
+            since = g["close"].iloc[max(0, i0 - 21):i1]
+            fall = since / since.cummax() - 1
             hit = seg[seg["cusum"] >= fc.SHOCK]
             first = hit.iloc[0] if len(hit) else None
             row[symbol] = {
                 "first_alarm": None if first is None else str(first["date"].date()),
                 "sessions_after_start": None if first is None else int(hit.index[0] - i0),
-                "drawdown_at_alarm": None if first is None else float(first["close"] / peak - 1),
-                "max_drawdown": float(trough / peak - 1)}
+                "drawdown_at_alarm": None if first is None else float(fall[hit.index[0]]),
+                "max_drawdown": float(fall.loc[seg.index].min())}
         out["windows"].append(row)
     return out
 

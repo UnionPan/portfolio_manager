@@ -296,6 +296,22 @@ def test_detector_timing_in_the_synthetic_shock(research) -> None:
     assert later["SPY"]["first_alarm"] is None
 
 
+def test_detector_falls_run_from_the_highest_close_before_them() -> None:
+    """A rally inside the window lifts the peak: the fall at the alarm and at the low run from that new high."""
+    dates = pd.bdate_range("2026-08-03", "2026-11-27")
+    close = pd.Series(100.0, index=dates)
+    close[(dates >= "2026-10-01") & (dates < "2026-10-15")] = np.linspace(100, 120, 10)
+    close[dates >= "2026-10-15"] = np.linspace(120, 102, (dates >= "2026-10-15").sum())
+    cusum = np.where(dates >= "2026-11-02", fc.SHOCK + 1, 0.0)
+    panel = pd.DataFrame({"symbol": "QQQ", "date": dates, "close": close.to_numpy()})
+    shock = pd.DataFrame({"symbol": "QQQ", "date": dates, "cusum": cusum})
+    crash = next(w for w in rs.detector_timing(shock, panel)["windows"] if w["window"] == "2026 chip crash")["QQQ"]
+    at_alarm = close["2026-11-02"]
+    assert crash["first_alarm"] == "2026-11-02"
+    assert crash["drawdown_at_alarm"] == pytest.approx(at_alarm / 120 - 1)      # was at_alarm / 100 - 1 > 0
+    assert crash["max_drawdown"] == pytest.approx(102 / 120 - 1)
+
+
 def test_gate_summary_spans_the_gated_strategies() -> None:
     row = lambda name, gated, s0, s1, d0, d1: {"name": name, "gated_by_shock": gated,  # noqa: E731
                                               "static": {"sharpe": s0, "dd_vol": d0}, "gated": {"sharpe": s1, "dd_vol": d1}}
