@@ -103,6 +103,10 @@ Short positions: Robinhood reports no average price for a short, so the export r
 filled-order history, matching covers to the oldest lots first as Robinhood does. If the orders don't
 account for every share (a transfer, a split), the cost basis stays blank and the P&L shows as -.
 
+Open options go to `options.csv` next to `positions.csv`, one row per contract, with Robinhood's mark and delta and the stock's price at that moment.
+Between refreshes a contract is priced through its delta, so its value follows the stock; time decay and the change in delta wait for the next refresh.
+Wherever the dashboard uses weights (Long and Short, the risk, the frontier, the Optimizer), an option counts as the stock it moves like, delta × shares × price, and the rest of its value stays with the cash.
+
 **From the dashboard.** Once that token exists, the Overview's *Refresh* button pulls the account
 into `positions.csv` (the previous file is kept as `positions.csv.bak`), and every tab reloads.
 With `PM_POSITIONS_AUTO_SYNC=1` the backend also does it on its own when the last sync is older than
@@ -112,7 +116,7 @@ MFA prompt: when the token expires, the Account card says so, and one terminal r
 
 ## Security notes
 
-- `.env`, `data/positions/positions.csv`, caches, and generated memos/proposals
+- `.env`, `data/positions/positions.csv` and `options.csv`, caches, and generated memos/proposals
   are all gitignored. No secret is tracked.
 - The Jupyter kernel and Lab are local code-execution surfaces bound to
   `127.0.0.1`. Never bind them to a public interface. See `scripts/run_lab.py`

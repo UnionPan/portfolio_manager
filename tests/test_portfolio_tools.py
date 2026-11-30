@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 
 import agents.tools.portfolio_tools as pt
-from core.portfolio import Portfolio, Position
+from core.portfolio import OptionHolding, Portfolio, Position
 
 TICKERS = ["AAPL", "MSFT", "NVDA"]
 
@@ -274,6 +274,24 @@ def test_long_short_book_is_measured_at_its_real_size(tmp_path: Path, synthetic_
     assert 0 < out["annualized_vol_pct"] < 25 * w.abs().sum()
     assert out["max_drawdown_pct"] > -60
     assert np.sign(pt._equity_weights(w)).tolist() == np.sign(w).tolist()
+
+
+def test_holdings_count_an_option_as_the_stock_it_moves_like(tmp_path: Path, synthetic_market: None,
+                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    """The holdings every card reads: a short SPY put (no SPY shares held) is priced with the
+    stocks, counts at its mark in the account value, and adds its delta exposure as an SPY weight."""
+    spy = float(pt.data.get_prices(["SPY"])["SPY"].iloc[-1])
+    put = OptionHolding("SPY", "2027-01-15", round(spy * 0.9), "put", -1, 100, 2.0, -0.2, spy)
+    port = Portfolio(positions=[Position("AAPL", 100, 150.0)], cash=5000.0, as_of=dt.date(2026, 5, 1), options=[put])
+    monkeypatch.setattr(Portfolio, "from_csv", classmethod(lambda cls, p: port))
+    out = _call(pt.build_portfolio_toolbox("ignored.csv", tmp_path), "load_portfolio")
+    assert out["options_value"] == pytest.approx(-200.0)
+    assert out["options_exposure"] == pytest.approx(20 * spy, abs=0.01)
+    assert out["weights"]["SPY"] == pytest.approx(20 * spy / out["market_value"], abs=1e-4)
+    assert sum(out["weights"].values()) == pytest.approx(1.0, abs=1e-3)
+    assert out["missing_prices"] == []
+    closes = pt.data.get_prices(["SPY"])["SPY"]
+    assert out["day_change"]["SPY"] == pytest.approx(put.value(closes.iloc[-1]) - put.value(closes.iloc[-2]), abs=0.01)
 
 
 def _engine_market():

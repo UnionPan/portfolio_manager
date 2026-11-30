@@ -43,10 +43,13 @@ def main() -> int:
 
     holdings = client.get_holdings()
     cash = client.reconciled_cash()
-    options = client.options_value()
+    options = client.option_holdings()
     profile_cash = client.get_cash()
 
-    print(f"\n  {len(holdings)} positions, ${cash:,.2f} cash, ${options:,.2f} of options at Robinhood's marks")
+    shares = options["quantity"] * options["multiplier"]
+    print(f"\n  {len(holdings)} positions, ${cash:,.2f} cash, {len(options)} options: "
+          f"${(shares * options['mark']).sum():,.2f} at Robinhood's marks, moving like "
+          f"${(shares * options['delta'] * options['price']).sum():,.2f} of stock")
     if abs(cash - profile_cash) >= 0.01:
         print(f"  (the account profile's cash is ${profile_cash:,.2f}: it leaves out unsettled sales and short-sale "
               f"proceeds. positions.csv uses ${cash:,.2f}, Robinhood's own split, so that positions + options + cash "

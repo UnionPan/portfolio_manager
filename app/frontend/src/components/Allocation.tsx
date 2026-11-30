@@ -152,7 +152,9 @@ export default function Allocation({ holdings, risk, riskError }: { holdings: Ho
   else if (risk && Object.keys(risk.not_modeled).length)
     notes.push(`No forecast vol or risk share for ${Object.keys(risk.not_modeled).join(", ")}: under 3 months of history.`);
   if (themes.some((s) => s.names.some((n) => n.weight < 0))) notes.push("Hatched slices are shorts, sized by their absolute value.");
-  const noCost = themes.flatMap((s) => s.names).filter((n) => n.pnl == null).map((n) => n.ticker);
+  if (holdings.options_exposure) notes.push("Options count as the stock they move like (their delta).");
+  const noCost = themes.flatMap((s) => s.names).filter((n) => n.pnl == null && n.ticker in holdings.unrealized_pnl)
+    .map((n) => n.ticker);
   if (noCost.length) notes.push(`No cost basis for ${noCost.join(", ")}, so no unrealized P&L.`);
 
   if (!themes.length) return <p className="muted">No positions.</p>;
