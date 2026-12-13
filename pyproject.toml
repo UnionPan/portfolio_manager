@@ -40,7 +40,6 @@ dependencies = [
     # --- Dashboard: FastAPI backend (React/Vite frontend lives in app/frontend) ---
     "fastapi>=0.110",
     "uvicorn[standard]>=0.29",
-    "httpx>=0.27",              # also used by fastapi.testclient
     "honcho>=1.1",              # `portfolio-manager start` runs the Procfile (api + jupyter + lab + web)
     # --- Plotting (notebooks) ---
     "plotly>=5.22",
@@ -70,6 +69,7 @@ ml = [
 ]
 dev = [
     "pytest>=8.2",
+    "httpx2>=2.18",             # the HTTP client behind fastapi.testclient (Starlette)
     "moto[s3,ssm]>=5.0",        # offline AWS for pipeline + store tests
     "pytest-cov>=5.0",
     "ruff>=0.4",
