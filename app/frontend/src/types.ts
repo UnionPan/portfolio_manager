@@ -4,9 +4,11 @@ export interface Holdings {
   as_of: string;
   market_value: number;
   cash: number;
-  options_value: number;                    // open options at Robinhood's marks from the last sync, shorts negative; in market_value
-  n_positions: number;
-  weights: Record<string, number>;          // shares of the account value, shorts negative; CASH is cash plus the options' value
+  options_value: number;                    // open options: the last sync's marks moved by their deltas, shorts negative; in market_value
+  options_exposure: number;                 // the stock the open options move like (delta x shares x price), in the weights
+  n_positions: number;                      // stock positions
+  weights: Record<string, number>;          // exposure as shares of the account value, shorts negative: stocks, plus each
+                                            // option's delta exposure on its underlying; CASH is the rest
   unrealized_pnl: Record<string, number | null>;   // null when the cost basis is unknown
   day_change: Record<string, number>;       // $ per position since the prior session's close
   sectors?: Record<string, string>;         // FactSet sector, from the universe catalog (pipeline/universe.csv)

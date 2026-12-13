@@ -209,6 +209,9 @@ def _make_tools(positions_path: Path, proposal_dir: Path,
         pnl = priced.unrealized_pnl(prices) if prices else pd.Series(dtype=float)
         day = {p.ticker: p.shares * (prices[p.ticker] - prev[p.ticker])
                for p in priced.positions if p.ticker in prev}
+        for o in priced.options:                     # an option's move joins its underlying's, as in the weights
+            if o.underlying in prices and o.underlying in prev:
+                day[o.underlying] = day.get(o.underlying, 0.0) + o.value(prices[o.underlying]) - o.value(prev[o.underlying])
         return {
             "as_of": str(port.as_of),
             "prices_date": snap["prices_date"],
@@ -219,7 +222,8 @@ def _make_tools(positions_path: Path, proposal_dir: Path,
             "day_pnl": _round(sum(day.values()), 2) if day else None,
             "market_value": _round(priced.market_value(prices), 2),
             "cash": _round(port.cash, 2),
-            "options_value": _round(port.options_value, 2),   # the open options at the last sync's marks
+            "options_value": _round(priced.options_value(prices), 2),        # the sync's marks moved by the deltas
+            "options_exposure": _round(priced.options_exposure(prices), 2),  # the stock the options move like
             "n_positions": len(port.positions),
             "weights": _round_weights(priced.weights(prices)),
             "unrealized_pnl": {k: _round(v, 2) for k, v in pnl.items()},

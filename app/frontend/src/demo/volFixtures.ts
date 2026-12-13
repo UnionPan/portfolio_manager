@@ -1,6 +1,7 @@
 // Synthetic Volatility-tab data for the static demo build (VITE_DEMO=1).
 // Generated deterministically; none of these numbers come from real markets.
 import type { VolOverview, VolPoint, VolRow, VolTicker } from "../types";
+import { DEMO_W } from "./fixtures";
 
 const UNIVERSE: [string, string, string, number][] = [
   // symbol, name, sector, long-run vol (%)
@@ -14,15 +15,13 @@ const UNIVERSE: [string, string, string, number][] = [
   ["XOM", "Exxon Mobil Corp.", "Energy Minerals", 25],
   ["TSLA", "Tesla Inc.", "Consumer Durables", 58],
   ["SPY", "SPDR S&P 500 ETF", "Miscellaneous", 15],
+  ["QQQ", "Invesco QQQ Trust", "Miscellaneous", 21],
 ];
 // curated themes, as in pipeline/universe.csv (docs/themes.md)
 const THEMES: Record<string, string> = {
   AAPL: "Mega-cap Platforms", MSFT: "Mega-cap Platforms", AMZN: "Mega-cap Platforms", GOOGL: "Mega-cap Platforms",
   NVDA: "Compute & Data-center Chips", AMD: "Compute & Data-center Chips", JPM: "Banks & Capital Markets",
-  XOM: "Energy", TSLA: "Autos & EVs", SPY: "ETFs",
-};
-const WEIGHTS: Record<string, number> = {
-  AAPL: 0.182, MSFT: 0.164, NVDA: 0.148, JPM: 0.121, AMZN: 0.117, GOOGL: 0.109, XOM: 0.109,
+  XOM: "Energy", TSLA: "Autos & EVs", SPY: "ETFs", QQQ: "ETFs",
 };
 const MODELS = ["ewma", "har_shrunk", "har_sector"];
 const SESSIONS = 520;
@@ -102,7 +101,7 @@ export function demoVolOverview(horizon = 3): VolOverview {
     const forecast = last["published:har_shrunk"] as number;
     const m = rms(month);
     return {
-      symbol, name, sector, theme: THEMES[symbol], weight: WEIGHTS[symbol] ?? null, forecast,
+      symbol, name, sector, theme: THEMES[symbol], weight: DEMO_W[symbol] ?? null, forecast,
       ewma: last["published:ewma"] as number, as_of: last.date, realized_date: last.date,
       realized_1d: last.realized_1d, realized_1w: rms(week), realized_1m: m,
       vs_1m: Math.round((forecast / m - 1) * 10000) / 10000, qlike: 0.35, qlike_ewma: 0.41,

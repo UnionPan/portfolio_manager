@@ -384,35 +384,51 @@ def _option(symbol: str, side: str, quantity: str, option_id: str) -> dict:
             "trade_value_multiplier": "100.0000", "expiration_date": "2027-03-19"}
 
 
-def test_options_value_is_the_open_options_at_robinhoods_marks(fake_rh: MagicMock, tmp_path: Path) -> None:
-    """Short options count negative, at quantity x 100 x the adjusted mark, from the holdings'
-    account only; the csv carries the total next to cash (2026-11-29: three short puts, -$2,380)."""
+def test_refresh_saves_each_open_option_next_to_the_positions(fake_rh: MagicMock, tmp_path: Path) -> None:
+    """Each contract with its signed quantity, mark, delta, strike and the underlying's price, from
+    the holdings' account only; a closed one is skipped. Cash is still the snapshot's
+    (2026-11-30: three short puts that move like $3,800 of stock)."""
     fake_rh.build_holdings.return_value = _sample_holdings()
     fake_rh.load_account_profile.return_value = {"account_number": "ACCT-TEST"}
     fake_rh.load_portfolio_profile.return_value = {"equity": "30000.00", "market_value": "25000.00"}
     fake_rh.options.get_open_option_positions.return_value = [
         _option("NBIS", "short", "1.0000", "a"), _option("SNDK", "short", "2.0000", "b"),
         _option("AEHR", "long", "1.0000", "c"), _option("MU", "short", "0.0000", "d")]   # a closed one
-    marks = {"a": "10.35", "b": "9.10", "c": "4.35"}
-    fake_rh.options.get_option_market_data_by_id.side_effect = lambda i: [{"adjusted_mark_price": marks[i]}]
+    market = {"a": ("10.35", "-0.18"), "b": ("9.10", "-0.17"), "c": ("4.35", "-0.13")}
+    fake_rh.options.get_option_market_data_by_id.side_effect = (
+        lambda i: [{"adjusted_mark_price": market[i][0], "delta": market[i][1]}])
+    fake_rh.options.get_option_instrument_data_by_id.side_effect = lambda i: {"strike_price": "60.0000", "type": "put"}
+    fake_rh.get_quotes.return_value = [{"symbol": s, "last_trade_price": f"{px:.2f}"}
+                                       for s, px in (("AEHR", 45.4), ("NBIS", 94.31), ("SNDK", 88.08))]
     client = RobinhoodClient()
     client._logged_in = True
-    expected = -1035.0 - 1820.0 + 435.0
-    assert client.options_value() == pytest.approx(expected)
+    held = client.option_holdings()
+    assert held[["underlying", "quantity", "mark", "delta", "price"]].values.tolist() == [
+        ["NBIS", -1.0, 10.35, -0.18, 94.31], ["SNDK", -2.0, 9.10, -0.17, 88.08], ["AEHR", 1.0, 4.35, -0.13, 45.4]]
     fake_rh.options.get_open_option_positions.assert_called_with(account_number="ACCT-TEST")
+
     client.refresh_positions_csv(path=tmp_path / "positions.csv")
     book = Portfolio.from_csv(tmp_path / "positions.csv")
-    assert (book.cash, book.options_value) == (pytest.approx(5000.0), pytest.approx(expected))
+    at_sync = {"NBIS": 94.31, "SNDK": 88.08, "AEHR": 45.4}
+    assert book.cash == pytest.approx(5000.0)
+    assert book.options_value(at_sync) == pytest.approx(-1035.0 - 1820.0 + 435.0)
+    assert [(o.underlying, o.strike, o.kind) for o in book.options] == [("NBIS", 60.0, "put"), ("SNDK", 60.0, "put"),
+                                                                        ("AEHR", 60.0, "put")]
 
 
-def test_options_value_refuses_to_guess_without_a_mark(fake_rh: MagicMock) -> None:
+def test_option_holdings_refuse_to_guess_without_a_mark(fake_rh: MagicMock) -> None:
     fake_rh.load_account_profile.return_value = {"account_number": "ACCT-TEST"}
     fake_rh.options.get_open_option_positions.return_value = [_option("NBIS", "short", "1.0000", "a")]
     fake_rh.options.get_option_market_data_by_id.return_value = None      # Robinhood's instrument lookup failed
+    fake_rh.get_quotes.return_value = [{"symbol": "NBIS", "last_trade_price": "94.31"}]
     client = RobinhoodClient()
     client._logged_in = True
-    with pytest.raises(RuntimeError, match="no mark for the NBIS option"):
-        client.options_value()
+    with pytest.raises(RuntimeError, match="no quote for the NBIS option"):
+        client.option_holdings()
+    fake_rh.options.get_option_market_data_by_id.return_value = [{"adjusted_mark_price": "8.70", "delta": "-0.18"}]
+    fake_rh.get_quotes.return_value = []                                   # and no stock quote
+    with pytest.raises(RuntimeError, match="no quote for the NBIS option"):
+        client.option_holdings()
 
 
 def test_cash_falls_back_to_the_account_field_without_a_portfolio_profile(fake_rh: MagicMock) -> None:

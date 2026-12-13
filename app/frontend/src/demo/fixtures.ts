@@ -12,10 +12,12 @@ import type {
 } from "../types";
 
 // FactSet's classification, as the real universe catalog has it
-const DEMO_SECTORS: Record<string, string> = { AAPL: "Electronic Technology", MSFT: "Technology Services", GOOGL: "Technology Services", AMZN: "Retail Trade", NVDA: "Electronic Technology", JPM: "Finance", XOM: "Energy Minerals" };
-const DEMO_VOL: Record<string, number> = { AAPL: 0.27, MSFT: 0.24, NVDA: 0.48, JPM: 0.22, AMZN: 0.31, GOOGL: 0.28, XOM: 0.25 };
-const DEMO_RISK: Record<string, number> = { AAPL: 0.17, MSFT: 0.13, NVDA: 0.29, JPM: 0.09, AMZN: 0.13, GOOGL: 0.11, XOM: 0.08 };
-const DEMO_W: Record<string, number> = { AAPL: 0.182, MSFT: 0.164, NVDA: 0.148, JPM: 0.121, AMZN: 0.117, GOOGL: 0.109, XOM: 0.109 };
+const DEMO_SECTORS: Record<string, string> = { AAPL: "Electronic Technology", MSFT: "Technology Services", GOOGL: "Technology Services", AMZN: "Retail Trade", NVDA: "Electronic Technology", JPM: "Finance", XOM: "Energy Minerals", QQQ: "Miscellaneous" };
+const DEMO_VOL: Record<string, number> = { AAPL: 0.27, MSFT: 0.24, NVDA: 0.48, JPM: 0.22, AMZN: 0.31, GOOGL: 0.28, XOM: 0.25, QQQ: 0.21 };
+const DEMO_RISK: Record<string, number> = { AAPL: 0.16, MSFT: 0.12, NVDA: 0.25, JPM: 0.08, AMZN: 0.12, GOOGL: 0.1, XOM: 0.07, QQQ: 0.1 };
+// the book's exposure as shares of the account value, shared by every demo tab. QQQ is the Options
+// tab's short put (2 QQQ 560P), held as the stock it moves like: delta 39.6 shares x 620.79 = 24,557
+export const DEMO_W: Record<string, number> = { AAPL: 0.182, MSFT: 0.164, NVDA: 0.148, JPM: 0.121, AMZN: 0.117, GOOGL: 0.109, XOM: 0.109, QQQ: 0.099 };
 
 export const demoBookRisk: BookRisk = {
   as_of: "2026-07-02",
@@ -51,21 +53,13 @@ export const demoPositionsSync: PositionsSync = {
 export const demoHoldings: Holdings = {
   as_of: "2026-07-02",
   market_value: 248650,
-  // the Options tab's short put (2 QQQ 560P marked at 10.99): its premium is in the cash, its mark
-  // is a liability, and the weights' CASH is the two together, (14,630.5 − 2,198) / 248,650 = 5%
+  // the short put's premium is in the cash and its mark (10.99) is a liability; the weights' CASH is
+  // what is left after its stock exposure, (14,630.5 − 2,198 − 24,557) / 248,650 = −4.9%
   cash: 14630.5,
   options_value: -2198,
+  options_exposure: 24557,
   n_positions: 7,
-  weights: {
-    AAPL: 0.182,
-    MSFT: 0.164,
-    NVDA: 0.148,
-    JPM: 0.121,
-    AMZN: 0.117,
-    GOOGL: 0.109,
-    XOM: 0.109,
-    CASH: 0.05,
-  },
+  weights: { ...DEMO_W, CASH: -0.049 },
   unrealized_pnl: {
     AAPL: 6120.4,
     MSFT: 4890.1,
@@ -75,11 +69,11 @@ export const demoHoldings: Holdings = {
     GOOGL: 2310.85,
     XOM: -860.2,
   },
-  day_change: { AAPL: 412.3, MSFT: -96.4, NVDA: 1180.2, JPM: 88.1, AMZN: -310.7, GOOGL: 145.9, XOM: -52.6 },
-  day_pnl: 1366.8,
+  day_change: { AAPL: 412.3, MSFT: -96.4, NVDA: 1180.2, JPM: 88.1, AMZN: -310.7, GOOGL: 145.9, XOM: -52.6, QQQ: 152.6 },
+  day_pnl: 1519.4,
   sectors: DEMO_SECTORS,
-  themes: { AAPL: "Mega-cap Platforms", MSFT: "Mega-cap Platforms", GOOGL: "Mega-cap Platforms", AMZN: "Mega-cap Platforms", NVDA: "Compute & Data-center Chips", JPM: "Banks & Capital Markets", XOM: "Energy" },
-  industries: { AAPL: "Telecommunications Equipment", MSFT: "Packaged Software", GOOGL: "Internet Software/Services", AMZN: "Internet Retail", NVDA: "Semiconductors", JPM: "Major Banks", XOM: "Integrated Oil" },
+  themes: { AAPL: "Mega-cap Platforms", MSFT: "Mega-cap Platforms", GOOGL: "Mega-cap Platforms", AMZN: "Mega-cap Platforms", NVDA: "Compute & Data-center Chips", JPM: "Banks & Capital Markets", XOM: "Energy", QQQ: "ETFs" },
+  industries: { AAPL: "Telecommunications Equipment", MSFT: "Packaged Software", GOOGL: "Internet Software/Services", AMZN: "Internet Retail", NVDA: "Semiconductors", JPM: "Major Banks", XOM: "Integrated Oil", QQQ: "Investment Trusts Or Mutual Funds" },
   prices_date: "2026-07-02",
   missing_prices: [],
 };
@@ -110,12 +104,12 @@ export const demoFrontier: Frontier = {
   rf: 0.042,
   rf_source: "3-month T-bill (FRED DGS3MO), 2026-07-01",
   max_weight: 1,
-  n_names: 7,
+  n_names: 8,
   frontier: frontierCurve.map(([vol, ret]) => ({ vol, ret })),
   min_variance: { vol: 0.11, ret: 0.065 },
   max_sharpe: { vol: 0.182, ret: 0.175, sharpe: 0.73 },
   cml: { sharpe: 0.73, line: [[0, 0.042], [0.305, 0.265]] },
-  account: { vol: 0.189, ret: 0.151, leverage: 0.95, sharpe: 0.58 },
+  account: { vol: 0.209, ret: 0.165, leverage: 1.05, sharpe: 0.59 },     // 1.05x the mix, borrowing at rf
   mix: { vol: 0.199, ret: 0.159 },
   not_modeled: {},
   models: { vol: "HAR, sector-shrunk", corr: "QIS", returns: "12-1 momentum" },

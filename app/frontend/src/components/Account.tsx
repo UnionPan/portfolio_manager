@@ -64,10 +64,12 @@ export default function Account({
     }
   };
 
+  // exposure counts the options' deltas; the position count is of stocks (they have a P&L entry)
   const positions = Object.entries(data.weights).filter(([t]) => t !== "CASH");
   const long = positions.reduce((s, [, w]) => s + Math.max(w, 0), 0);
   const short = positions.reduce((s, [, w]) => s + Math.max(-w, 0), 0);
-  const nShort = positions.filter(([, w]) => w < 0).length;
+  const stocks = positions.filter(([t]) => t in data.unrealized_pnl);
+  const nShort = stocks.filter(([, w]) => w < 0).length;
   const value = data.market_value;
   const pct = (x: number) => `${(x * 100).toFixed(0)}%`;
   const error = failure ?? sync?.error;
@@ -105,10 +107,11 @@ export default function Account({
         <div><dt>Short</dt><dd>{usd(short > 0 ? -short * value : 0)} <span>{pct(short)}</span></dd></div>
         <div><dt>Gross</dt><dd>{pct(long + short)}</dd></div>
         <div><dt>Net</dt><dd>{pct(long - short)}</dd></div>
-        <div><dt>Positions</dt><dd>{positions.length - nShort} long · {nShort} short</dd></div>
+        <div><dt>Positions</dt><dd>{stocks.length - nShort} long · {nShort} short</dd></div>
         {data.options_value !== 0 && (
-          <div title="Open options at Robinhood's marks when positions were last pulled; counted in the account value">
-            <dt>Options</dt><dd className={data.options_value < 0 ? "neg" : ""}>{usd(data.options_value)} <span>{pct(data.options_value / value)}</span></dd>
+          <div title="Open options at their marks from the last Refresh, moved by their deltas since. Δ is the stock they move like: they count that way in Long, Short and the risk">
+            <dt>Options</dt>
+            <dd className={data.options_value < 0 ? "neg" : ""}>{usd(data.options_value)} <span>Δ {usd(data.options_exposure)}</span></dd>
           </div>
         )}
       </dl>

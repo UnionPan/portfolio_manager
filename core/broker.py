@@ -43,6 +43,8 @@ import requests
 from dotenv import load_dotenv
 from loguru import logger
 
+from core.portfolio import OPTION_COLUMNS, options_path
+
 load_dotenv()
 
 # Lazy import: robin_stocks is heavy and brings in selenium under some configs.
@@ -437,50 +439,60 @@ class RobinhoodClient:
             return self.get_cash()
         if len(snapshots) > 1:
             if holdings_value is None:
-                held = self.get_holdings()
+                held, options = self.get_holdings(), self.option_holdings()
                 stocks = float((held["shares"] * held["last_price"]).sum()) if len(held) else 0.0
-                holdings_value = stocks + self.options_value()
+                holdings_value = stocks + float((options["quantity"] * options["multiplier"] * options["mark"]).sum())
             snapshots.sort(key=lambda snap: abs(snap[1] - holdings_value))
         equity, value = snapshots[0]
         return equity - value
 
-    def options_value(self) -> float:
-        """The account's open options at Robinhood's marks, in dollars, short ones negative: the
-        options line of the account value the Robinhood app shows. Read-only.
+    def option_holdings(self) -> pd.DataFrame:
+        """The account's open options, one row per contract in options.csv's columns
+        (core.portfolio.OPTION_COLUMNS): Robinhood's mark and delta per share, signed quantity
+        (short negative), and the underlying's last regular-session price, which the mark goes
+        with. Read-only.
 
-        Raises when an option has no mark: leaving it out would misstate the account."""
+        Raises when an option has no mark, delta or underlying price: leaving it out would
+        misstate the account."""
         self.login()
         account = self.get_account_profile().get("account_number")       # the account the holdings come from
-        held = self._rh.options.get_open_option_positions(account_number=account) or []
-        total = 0.0
+        held = [p for p in self._rh.options.get_open_option_positions(account_number=account) or []
+                if abs(float(p.get("quantity") or 0)) > _SHARES_EPS]
+        if not held:
+            return pd.DataFrame(columns=OPTION_COLUMNS)
+        quotes = self.get_quotes(sorted({p["chain_symbol"] for p in held}))
+        price = dict(zip(quotes["symbol"], quotes["last_trade_price"].astype(float), strict=True)) if len(quotes) else {}
+        rows = []
         for p in held:
-            quantity = float(p.get("quantity") or 0)
-            if abs(quantity) <= _SHARES_EPS:
-                continue
             data = self._rh.options.get_option_market_data_by_id(p["option_id"])
-            data = data[0] if isinstance(data, list) and data else data
+            data = (data[0] if isinstance(data, list) and data else data) or {}
+            inst = self._rh.options.get_option_instrument_data_by_id(p["option_id"]) or {}
             try:
-                mark = float((data or {})["adjusted_mark_price"])
+                mark, delta = float(data["adjusted_mark_price"]), float(data["delta"])
+                strike, spot = float(inst["strike_price"]), price[p["chain_symbol"]]
             except (KeyError, TypeError, ValueError):
-                raise RuntimeError(f"Robinhood has no mark for the {p.get('chain_symbol')} option expiring "
+                raise RuntimeError(f"Robinhood has no quote for the {p.get('chain_symbol')} option expiring "
                                    f"{p.get('expiration_date')}, so the account value can't be stated") from None
             side = -1.0 if p.get("type") == "short" else 1.0
-            total += side * quantity * float(p.get("trade_value_multiplier") or 100) * mark
-        return total
+            rows.append({"underlying": p["chain_symbol"], "expiration": p["expiration_date"], "strike": strike,
+                         "kind": inst.get("type"), "quantity": side * float(p["quantity"]),
+                         "multiplier": float(p.get("trade_value_multiplier") or 100), "mark": mark, "delta": delta,
+                         "price": spot})
+        return pd.DataFrame(rows, columns=OPTION_COLUMNS)
 
     def refresh_positions_csv(
         self,
         path: str | Path | None = None,
         include_cash: bool = True,
     ) -> Path:
-        """Write current Robinhood holdings to positions.csv in our schema.
+        """Write current Robinhood holdings to positions.csv in our schema, and the open options
+        to options.csv next to it (core.portfolio.options_path; see option_holdings()).
 
-        The schema is (ticker, shares, cost_basis, acquired, cash, options_value, as_of) —
+        The schema is (ticker, shares, cost_basis, acquired, cash, as_of) —
         same as `data/positions/positions.csv.example`. `acquired` is left
         blank because robin_stocks's build_holdings doesn't expose lot dates.
-        `options_value` is the open options at Robinhood's marks (see options_value()).
 
-        Returns the path written.
+        Returns the path of positions.csv.
         """
         if path is None:
             project_root = Path(__file__).resolve().parent.parent
@@ -488,10 +500,10 @@ class RobinhoodClient:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
 
-        holdings = self.get_holdings()
-        options = self.options_value()
+        holdings, options = self.get_holdings(), self.option_holdings()
         stocks = float((holdings["shares"] * holdings["last_price"]).sum()) if len(holdings) else 0.0
-        cash = self.reconciled_cash(holdings_value=stocks + options) if include_cash else 0.0
+        marked = float((options["quantity"] * options["multiplier"] * options["mark"]).sum())
+        cash = self.reconciled_cash(holdings_value=stocks + marked) if include_cash else 0.0
         today = date.today().isoformat()
 
         out = pd.DataFrame(
@@ -502,23 +514,22 @@ class RobinhoodClient:
                 "acquired": "",
             }
         )
-        # Broadcast cash, the options' value and as_of into the first row only (our from_csv reads them there).
+        # Broadcast cash and as_of into the first row only (our from_csv reads them there).
         out["cash"] = ""
-        out["options_value"] = ""
         out["as_of"] = ""
         if len(out) > 0:
             out.loc[0, "cash"] = f"{cash:.2f}"
-            out.loc[0, "options_value"] = f"{options:.2f}"
             out.loc[0, "as_of"] = today
         else:
-            # No holdings — still emit a row so cash and the options are preserved.
+            # No holdings — still emit a row so cash is preserved.
             out = pd.DataFrame(
-                [{"ticker": "", "shares": 0, "cost_basis": 0, "acquired": "",
-                  "cash": f"{cash:.2f}", "options_value": f"{options:.2f}", "as_of": today}]
+                [{"ticker": "", "shares": 0, "cost_basis": 0, "acquired": "", "cash": f"{cash:.2f}", "as_of": today}]
             )
 
         out.to_csv(path, index=False)
-        logger.info(f"wrote {len(holdings)} positions + ${cash:,.2f} cash + ${options:,.2f} of options to {path}")
+        options.to_csv(options_path(path), index=False)       # header only when none are open
+        logger.info(f"wrote {len(holdings)} positions + ${cash:,.2f} cash + {len(options)} options "
+                    f"(${marked:,.2f} at Robinhood's marks) to {path.parent}")
         return path
 
     # ---- History (for performance attribution, Phase 2) -------------- #

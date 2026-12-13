@@ -145,11 +145,15 @@ def fetch_chain(client: ToolCaller, symbol: str, *, now: dt.datetime, expiries: 
     return df.sort_values(["expiration", "kind", "strike"]).reset_index(drop=True)
 
 
+def snapshot_day(chain: pd.DataFrame) -> str:
+    """The New York day a chain was fetched on, which names its snapshot."""
+    return pd.Timestamp(chain["fetched_at"].iloc[0]).tz_convert("America/New_York").date().isoformat()
+
+
 def save(chain: pd.DataFrame, root: Path = CHAIN_DIR) -> Path:
-    """The day's snapshot, one file per underlying and day: the expiries in `chain` replace
-    their earlier quotes that day, the others already saved stay."""
-    day = pd.Timestamp(chain["fetched_at"].iloc[0]).date().isoformat()
-    path = root / str(chain["symbol"].iloc[0]) / f"{day}.parquet"
+    """The day's snapshot, one file per underlying and New York day: the expiries in `chain`
+    replace their earlier quotes that day, the others already saved stay."""
+    path = root / str(chain["symbol"].iloc[0]) / f"{snapshot_day(chain)}.parquet"
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         kept = pd.read_parquet(path)

@@ -45,7 +45,7 @@ export default function Tape() {
         <span className={`v ${unrealized >= 0 ? "pos" : "neg"}`}>{usd(unrealized)}{partial ? "*" : ""}</span>
       </span>
       <span className="sep">◆</span>
-      <span className="item" title="Long plus short positions over the account value">
+      <span className="item" title="Long plus short positions over the account value, options as the stock they move like">
         <span className="k">Leverage</span><span className="v">{gross.toFixed(2)}x</span>
       </span>
       <span className="sep">◆</span>
@@ -57,7 +57,7 @@ export default function Tape() {
       {d.options_value !== 0 && (
         <>
           <span className="sep">◆</span>
-          <span className="item" title="Open options at Robinhood's marks when positions were last pulled">
+          <span className="item" title="Open options at their marks from the last Refresh, moved by their deltas since">
             <span className="k">Options</span><span className={`v ${d.options_value < 0 ? "neg" : ""}`}>{usd(d.options_value)}</span>
           </span>
         </>

@@ -124,6 +124,14 @@ def test_saved_snapshots_round_trip(tmp_path, chain_on) -> None:
     assert ch.saved_symbols(tmp_path / "nothing") == []
 
 
+def test_a_snapshot_is_named_for_its_new_york_day(tmp_path, chain_on) -> None:
+    """A Sunday-evening fetch (00:47 UTC on Monday) is Sunday's snapshot, not Monday's."""
+    chain = chain_on("SPY", 300.0, sm.Smile(0.2), expirations=("2026-12-24",), step=10.0)
+    chain["fetched_at"] = "2026-11-30T00:47:00+00:00"
+    assert ch.save(chain, tmp_path).name == "2026-11-29.parquet"
+    assert ch.snapshot_day(chain) == "2026-11-29"
+
+
 def test_a_later_fetch_the_same_day_merges_into_the_snapshot(tmp_path, chain_on) -> None:
     smile = sm.Smile(0.2)
     ch.save(chain_on("SPY", 300.0, smile, expirations=("2020-01-24", "2020-01-31"), step=10.0), tmp_path)

@@ -185,7 +185,7 @@ class OptionsData:
         if chain is None:
             raise HTTPException(status_code=503, detail=f"no live chain for {symbol} and no saved snapshot ({error})") from exc
         dates = sorted(chain["expiration"].astype(str).unique())
-        day = pd.Timestamp(chain["fetched_at"].iloc[0]).date()
+        day = ch.snapshot_day(chain)
         if expiration is not None and expiration not in dates:
             raise HTTPException(status_code=503, detail=f"live quotes are down ({error}) and the {day} snapshot of "
                                                         f"{symbol} holds only {', '.join(dates)}") from exc

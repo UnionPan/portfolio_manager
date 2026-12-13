@@ -1,8 +1,8 @@
 """Keep positions.csv in step with the Robinhood account (read-only).
 
 Every tab, the agents and the notebooks read data/positions/positions.csv, so a sync
-rewrites that file (the previous one is kept as positions.csv.bak) and nothing else
-changes. Two triggers:
+rewrites that file (the previous one is kept as positions.csv.bak) and the open options in
+options.csv next to it, and nothing else changes. Two triggers:
 
 - automatic: before an API request, when the last sync is older than
   PM_POSITIONS_SYNC_HOURS (default 5); on only if PM_POSITIONS_AUTO_SYNC=1, so a
