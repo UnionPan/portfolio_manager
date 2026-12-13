@@ -20,7 +20,6 @@ Model is loaded lazily on first call to avoid import-time GPU allocation.
 """
 
 from dataclasses import dataclass
-from functools import cached_property
 
 import config
 from config import get_logger
@@ -30,8 +29,8 @@ log = get_logger("finbert")
 
 @dataclass
 class SentimentResult:
-    label: str          # "positive" | "negative" | "neutral"
-    score: float        # signed: P(pos) - P(neg) ∈ [-1, 1]
+    label: str  # "positive" | "negative" | "neutral"
+    score: float  # signed: P(pos) - P(neg) ∈ [-1, 1]
     prob_positive: float
     prob_negative: float
     prob_neutral: float
@@ -44,7 +43,7 @@ class FinBERTScorer:
     Batched scoring supported for throughput efficiency.
     """
 
-    MAX_TOKENS = 512   # BERT hard limit
+    MAX_TOKENS = 512  # BERT hard limit
 
     def __init__(self, model_name: str | None = None, device: int = -1):
         """
@@ -56,18 +55,19 @@ class FinBERTScorer:
         """
         self.model_name = model_name or config.FINBERT_MODEL
         self.device = device
-        self._pipeline = None   # lazy load
+        self._pipeline = None  # lazy load
 
     @property
     def pipeline(self):
         if self._pipeline is None:
             log.info(f"Loading FinBERT model: {self.model_name} (device={self.device})")
             from transformers import pipeline
+
             self._pipeline = pipeline(
                 "text-classification",
                 model=self.model_name,
                 tokenizer=self.model_name,
-                top_k=None,          # return all 3 class probabilities
+                top_k=None,  # return all 3 class probabilities
                 device=self.device,
                 truncation=True,
                 max_length=self.MAX_TOKENS,
@@ -77,7 +77,7 @@ class FinBERTScorer:
 
     def score(self, text: str) -> SentimentResult:
         """Score a single text string."""
-        text_clean = text.strip()[:2000]   # rough pre-truncation for speed
+        text_clean = text.strip()[:2000]  # rough pre-truncation for speed
         results = self.pipeline([text_clean])[0]
         return self._parse_result(results, text_clean)
 
@@ -85,7 +85,7 @@ class FinBERTScorer:
         """Score a batch of texts. More efficient than calling score() in a loop."""
         cleaned = [t.strip()[:2000] for t in texts]
         all_results = self.pipeline(cleaned, batch_size=batch_size)
-        return [self._parse_result(r, t) for r, t in zip(all_results, cleaned)]
+        return [self._parse_result(r, t) for r, t in zip(all_results, cleaned, strict=True)]
 
     @staticmethod
     def _parse_result(raw: list[dict], text: str) -> SentimentResult:

@@ -8,7 +8,7 @@ pipeline layer before writing to BigQuery.
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 
@@ -25,6 +25,7 @@ class RawSignal:
     payload     : source-specific dict — headlines, numeric positions, etc.
     signal_type : "text" | "positioning" | "price"
     """
+
     source: str
     commodity: str
     timestamp: datetime
@@ -58,6 +59,7 @@ class BaseSource(ABC):
 
     def run(self) -> list[RawSignal]:
         from config import get_logger
+
         log = get_logger(self.name)
         log.info(f"Fetching from source: {self.name}")
         try:

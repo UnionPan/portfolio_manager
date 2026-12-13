@@ -12,7 +12,7 @@ bytes scanned in your own project).
 
 Why this is a good fit
 ----------------------
-1. Backfillable to 2015 — your 10 commodities × 10 years = ~25k commodity-week
+1. Backfillable to 2015 — your 10 commodities x 10 years = ~25k commodity-week
    observations, enough for cross-sectional panel methods.
 2. Pre-scored: V2Tone is a calibrated [-100, +100] tone score per article,
    so we don't need FinBERT inference on millions of GDELT rows. The
@@ -26,7 +26,7 @@ The full GKG table is ~50TB and unpartitioned. We mitigate cost by:
   • Filtering on the integer DATE column (YYYYMMDDHHMMSS) up front.
   • SELECTing only the columns we need.
   • Setting a maximum_bytes_billed cap (default 50 GB) on every query.
-A typical 7-day pull scans ~5–15 GB → cents per run.
+A typical 7-day pull scans ~5-15 GB → cents per run.
 
 Auth
 ----
@@ -39,11 +39,12 @@ the attached service account is used automatically.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Iterable
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
 
 import config
 from config import get_logger
+
 from .base import BaseSource, RawSignal
 
 log = get_logger("gdelt")
@@ -63,40 +64,40 @@ log = get_logger("gdelt")
 #     before less specific ones.
 COMMODITY_REGEXES: dict[str, str] = {
     # Energy
-    "crude_oil_brent":  r"brent",
-    "crude_oil_wti":    r"\bwti\b|west texas intermediate|crude oil|\bcrude\b",
-    "natural_gas":      r"natural gas|\blng\b|henry hub",
-    "heating_oil":      r"heating oil|distillate fuel|ulsd",
-    "rbob_gasoline":    r"rbob|gasoline price",
+    "crude_oil_brent": r"brent",
+    "crude_oil_wti": r"\bwti\b|west texas intermediate|crude oil|\bcrude\b",
+    "natural_gas": r"natural gas|\blng\b|henry hub",
+    "heating_oil": r"heating oil|distillate fuel|ulsd",
+    "rbob_gasoline": r"rbob|gasoline price",
     # Metals
-    "gold":             r"\bgold\b(?!man)",          # exclude Goldman
-    "silver":           r"\bsilver\b",
-    "copper":           r"\bcopper\b",
-    "platinum":         r"\bplatinum\b",
-    "palladium":        r"\bpalladium\b",
+    "gold": r"\bgold\b(?!man)",  # exclude Goldman
+    "silver": r"\bsilver\b",
+    "copper": r"\bcopper\b",
+    "platinum": r"\bplatinum\b",
+    "palladium": r"\bpalladium\b",
     # Grains
-    "wheat_hrw":        r"hard red winter|hrw wheat",
-    "wheat_srw":        r"soft red winter|srw wheat|chicago wheat",
-    "wheat_hrs":        r"hard red spring|spring wheat|hrs wheat",
-    "corn":             r"\bcorn\b|maize",
-    "soybean_oil":      r"soy(?:bean)? oil",
-    "soybean_meal":     r"soy(?:bean)? meal",
-    "soybeans":         r"soy(?:bean)?s?",
-    "oats":             r"\boats?\b",
-    "rough_rice":       r"\brice\b",
+    "wheat_hrw": r"hard red winter|hrw wheat",
+    "wheat_srw": r"soft red winter|srw wheat|chicago wheat",
+    "wheat_hrs": r"hard red spring|spring wheat|hrs wheat",
+    "corn": r"\bcorn\b|maize",
+    "soybean_oil": r"soy(?:bean)? oil",
+    "soybean_meal": r"soy(?:bean)? meal",
+    "soybeans": r"soy(?:bean)?s?",
+    "oats": r"\boats?\b",
+    "rough_rice": r"\brice\b",
     # Softs
-    "sugar":            r"\bsugar\b",
-    "coffee":           r"\bcoffee\b|arabica|robusta",
-    "cocoa":            r"\bcocoa\b|cacao",
-    "cotton":           r"\bcotton\b",
-    "orange_juice":     r"orange juice|fcoj",
+    "sugar": r"\bsugar\b",
+    "coffee": r"\bcoffee\b|arabica|robusta",
+    "cocoa": r"\bcocoa\b|cacao",
+    "cotton": r"\bcotton\b",
+    "orange_juice": r"orange juice|fcoj",
     # Livestock
-    "live_cattle":      r"live cattle|beef cattle",
-    "feeder_cattle":    r"feeder cattle",
-    "lean_hogs":        r"lean hogs?|pork bellies",
+    "live_cattle": r"live cattle|beef cattle",
+    "feeder_cattle": r"feeder cattle",
+    "lean_hogs": r"lean hogs?|pork bellies",
     # Other
-    "lumber":           r"\blumber\b|softwood lumber",
-    "milk_cl3":         r"\bclass iii milk\b|dairy futures",
+    "lumber": r"\blumber\b|softwood lumber",
+    "milk_cl3": r"\bclass iii milk\b|dairy futures",
 }
 
 # Default 7-day lookback (matches your weekly Cloud Run schedule).
@@ -144,7 +145,7 @@ class GDELTSource(BaseSource):
                 log.warning(f"GDELT: ignoring unknown commodities {sorted(unknown)}")
 
         # Date window (UTC). end_date is exclusive in the SQL filter.
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         self.end_date = end_date or now
         self.start_date = start_date or (self.end_date - timedelta(days=lookback_days))
 
@@ -199,20 +200,18 @@ class GDELTSource(BaseSource):
         params: list[bigquery.ScalarQueryParameter] = []
         for i, commodity in enumerate(self.commodities):
             param_name = f"re_{i}"
-            when_clauses.append(
-                f"WHEN REGEXP_CONTAINS(haystack, @{param_name}) THEN '{commodity}'"
+            when_clauses.append(f"WHEN REGEXP_CONTAINS(haystack, @{param_name}) THEN '{commodity}'")
+            params.append(
+                bigquery.ScalarQueryParameter(param_name, "STRING", COMMODITY_REGEXES[commodity])
             )
-            params.append(bigquery.ScalarQueryParameter(
-                param_name, "STRING", COMMODITY_REGEXES[commodity]
-            ))
 
         case_expr = "CASE\n          " + "\n          ".join(when_clauses) + "\n        END"
 
         # Date filter: GDELT DATE is INT64 YYYYMMDDHHMMSS.
         start_int = int(self.start_date.strftime("%Y%m%d%H%M%S"))
-        end_int   = int(self.end_date.strftime("%Y%m%d%H%M%S"))
+        end_int = int(self.end_date.strftime("%Y%m%d%H%M%S"))
         params.append(bigquery.ScalarQueryParameter("start_dt", "INT64", start_int))
-        params.append(bigquery.ScalarQueryParameter("end_dt",   "INT64", end_int))
+        params.append(bigquery.ScalarQueryParameter("end_dt", "INT64", end_int))
 
         sql = f"""
         WITH base AS (
@@ -267,7 +266,10 @@ class GDELTSource(BaseSource):
             row["event_date"].year,
             row["event_date"].month,
             row["event_date"].day,
-            12, 0, 0, tzinfo=timezone.utc,
+            12,
+            0,
+            0,
+            tzinfo=UTC,
         )
 
         return RawSignal(
@@ -276,11 +278,11 @@ class GDELTSource(BaseSource):
             timestamp=ts,
             signal_type="text_scored",
             payload={
-                "n_articles":      n_articles,
-                "avg_tone":        round(avg_tone, 4),
+                "n_articles": n_articles,
+                "avg_tone": round(avg_tone, 4),
                 "sentiment_score": round(sentiment_score, 6),
-                "tone_stdev":      round(tone_stdev, 4) if tone_stdev is not None else None,
-                "summary":         f"GDELT daily aggregate ({n_articles} articles)",
+                "tone_stdev": round(tone_stdev, 4) if tone_stdev is not None else None,
+                "summary": f"GDELT daily aggregate ({n_articles} articles)",
             },
             tags=["gdelt", "daily", "aggregated"],
         )

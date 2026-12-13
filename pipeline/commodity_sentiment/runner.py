@@ -15,16 +15,16 @@ In RUN_MODE=local (default in .env), nothing hits GCP — all output goes to
 
 import argparse
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import config
 from config import get_logger
-from sources import CFTCSource, NewsSource, CMESource, GDELTSource
-from sources.base import RawSignal
-from models.finbert import FinBERTScorer
 from models.aggregator import SentimentAggregator
-from pipeline.publisher import PubSubPublisher
+from models.finbert import FinBERTScorer
 from pipeline.bigquery_writer import BigQueryWriter
+from pipeline.publisher import PubSubPublisher
+from sources import CFTCSource, CMESource, GDELTSource, NewsSource
+from sources.base import RawSignal
 
 log = get_logger("runner")
 
@@ -74,7 +74,7 @@ def collect_signals(source_name: str) -> list[RawSignal]:
 
 def main():
     args = parse_args()
-    start_time = datetime.now(timezone.utc)
+    start_time = datetime.now(UTC)
     log.info(f"Pipeline run started | mode={config.RUN_MODE} | source={args.source}")
 
     # ── 1. Collect raw signals ─────────────────────────────────────────────
@@ -98,16 +98,16 @@ def main():
         aggregator = SentimentAggregator(scorer=scorer)
         bundles = aggregator.process(signals)
 
-        log.info(f"\n{'─'*60}")
+        log.info(f"\n{'─' * 60}")
         log.info("COMPOSITE SENTIMENT SCORES")
-        log.info(f"{'─'*60}")
+        log.info(f"{'─' * 60}")
         for b in sorted(bundles, key=lambda x: x.composite_score or 0, reverse=True):
             score_str = f"{b.composite_score:+.4f}" if b.composite_score is not None else "  N/A"
             log.info(
                 f"  {b.commodity:<20} {score_str}  "
                 f"(text={b.n_text}, pos={b.n_positioning}, price={b.n_price})"
             )
-        log.info(f"{'─'*60}\n")
+        log.info(f"{'─' * 60}\n")
 
     # ── 4. Write to BigQuery ────────────────────────────────────────────────
     if args.dry_run:
@@ -118,7 +118,7 @@ def main():
         written = bq.write_scores(all_rows)
         log.info(f"Wrote {written} rows to BigQuery")
 
-    elapsed = (datetime.now(timezone.utc) - start_time).total_seconds()
+    elapsed = (datetime.now(UTC) - start_time).total_seconds()
     log.info(f"Pipeline run complete in {elapsed:.1f}s")
 
 

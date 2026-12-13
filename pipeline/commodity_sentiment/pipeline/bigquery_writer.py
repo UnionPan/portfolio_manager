@@ -10,7 +10,7 @@ on first run). In local mode, rows are written to a local JSONL file instead.
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,27 +22,27 @@ log = get_logger("bigquery_writer")
 # ── Schemas ───────────────────────────────────────────────────────────────────
 
 RAW_SIGNALS_SCHEMA = [
-    {"name": "source",       "type": "STRING",    "mode": "REQUIRED"},
-    {"name": "commodity",    "type": "STRING",    "mode": "REQUIRED"},
-    {"name": "timestamp",    "type": "TIMESTAMP", "mode": "REQUIRED"},
-    {"name": "signal_type",  "type": "STRING",    "mode": "NULLABLE"},
-    {"name": "payload",      "type": "JSON",      "mode": "NULLABLE"},
-    {"name": "tags",         "type": "STRING",    "mode": "REPEATED"},
-    {"name": "ingested_at",  "type": "TIMESTAMP", "mode": "NULLABLE"},
+    {"name": "source", "type": "STRING", "mode": "REQUIRED"},
+    {"name": "commodity", "type": "STRING", "mode": "REQUIRED"},
+    {"name": "timestamp", "type": "TIMESTAMP", "mode": "REQUIRED"},
+    {"name": "signal_type", "type": "STRING", "mode": "NULLABLE"},
+    {"name": "payload", "type": "JSON", "mode": "NULLABLE"},
+    {"name": "tags", "type": "STRING", "mode": "REPEATED"},
+    {"name": "ingested_at", "type": "TIMESTAMP", "mode": "NULLABLE"},
 ]
 
 SENTIMENT_SCORES_SCHEMA = [
-    {"name": "source",           "type": "STRING",    "mode": "REQUIRED"},
-    {"name": "commodity",        "type": "STRING",    "mode": "REQUIRED"},
-    {"name": "timestamp",        "type": "TIMESTAMP", "mode": "REQUIRED"},
-    {"name": "signal_type",      "type": "STRING",    "mode": "NULLABLE"},
-    {"name": "text",             "type": "STRING",    "mode": "NULLABLE"},
-    {"name": "sentiment_label",  "type": "STRING",    "mode": "NULLABLE"},
-    {"name": "sentiment_score",  "type": "FLOAT64",   "mode": "NULLABLE"},
-    {"name": "positioning_net",  "type": "INT64",     "mode": "NULLABLE"},
-    {"name": "price_momentum",   "type": "FLOAT64",   "mode": "NULLABLE"},
-    {"name": "composite_score",  "type": "FLOAT64",   "mode": "NULLABLE"},
-    {"name": "scored_at",        "type": "TIMESTAMP", "mode": "NULLABLE"},
+    {"name": "source", "type": "STRING", "mode": "REQUIRED"},
+    {"name": "commodity", "type": "STRING", "mode": "REQUIRED"},
+    {"name": "timestamp", "type": "TIMESTAMP", "mode": "REQUIRED"},
+    {"name": "signal_type", "type": "STRING", "mode": "NULLABLE"},
+    {"name": "text", "type": "STRING", "mode": "NULLABLE"},
+    {"name": "sentiment_label", "type": "STRING", "mode": "NULLABLE"},
+    {"name": "sentiment_score", "type": "FLOAT64", "mode": "NULLABLE"},
+    {"name": "positioning_net", "type": "INT64", "mode": "NULLABLE"},
+    {"name": "price_momentum", "type": "FLOAT64", "mode": "NULLABLE"},
+    {"name": "composite_score", "type": "FLOAT64", "mode": "NULLABLE"},
+    {"name": "scored_at", "type": "TIMESTAMP", "mode": "NULLABLE"},
 ]
 
 
@@ -59,12 +59,14 @@ class BigQueryWriter:
 
     def _init_gcp_client(self):
         from google.cloud import bigquery
+
         self._client = bigquery.Client(project=config.GCP_PROJECT_ID)
         self._ensure_tables()
         log.info(f"BigQuery writer connected to dataset: {config.BQ_DATASET}")
 
     def _ensure_tables(self):
         from google.cloud import bigquery
+
         dataset_ref = self._client.dataset(config.BQ_DATASET)
         for table_id, schema_dicts in [
             (config.BQ_TABLE_RAW, RAW_SIGNALS_SCHEMA),
@@ -75,9 +77,7 @@ class BigQueryWriter:
                 self._client.get_table(table_ref)
             except Exception:
                 schema = [
-                    bigquery.SchemaField(
-                        f["name"], f["type"], mode=f.get("mode", "NULLABLE")
-                    )
+                    bigquery.SchemaField(f["name"], f["type"], mode=f.get("mode", "NULLABLE"))
                     for f in schema_dicts
                 ]
                 table = bigquery.Table(table_ref, schema=schema)
@@ -86,13 +86,13 @@ class BigQueryWriter:
 
     def write_raw(self, rows: list[dict[str, Any]]) -> int:
         """Write raw signal rows. Returns count written."""
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         enriched = [{**r, "ingested_at": now} for r in rows]
         return self._write(config.BQ_TABLE_RAW, enriched)
 
     def write_scores(self, rows: list[dict[str, Any]]) -> int:
         """Write scored sentiment rows. Returns count written."""
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         enriched = [{**r, "scored_at": now} for r in rows]
         return self._write(config.BQ_TABLE_SCORES, enriched)
 
@@ -108,7 +108,6 @@ class BigQueryWriter:
             log.info(f"[DRY-RUN] Wrote {len(rows)} rows → {out_path}")
             return len(rows)
 
-        from google.cloud import bigquery
         table_ref = self._client.dataset(config.BQ_DATASET).table(table_id)
         errors = self._client.insert_rows_json(table_ref, rows)
         if errors:

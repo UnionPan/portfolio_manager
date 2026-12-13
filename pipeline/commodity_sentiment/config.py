@@ -3,9 +3,10 @@ config.py — Central configuration for commodity-sentiment pipeline.
 Reads from environment variables (populated via .env in local mode).
 """
 
-import os
 import logging
+import os
 from pathlib import Path
+
 from dotenv import load_dotenv
 
 # Load .env if present (local dev only; Cloud Functions use env vars directly)
@@ -42,7 +43,7 @@ CME_API_KEY: str = os.getenv("CME_API_KEY", "")
 FINBERT_MODEL: str = os.getenv("FINBERT_MODEL", "ProsusAI/finbert")
 
 # ── Runtime ───────────────────────────────────────────────────────────────────
-RUN_MODE: str = os.getenv("RUN_MODE", "local")   # "local" | "gcp"
+RUN_MODE: str = os.getenv("RUN_MODE", "local")  # "local" | "gcp"
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
@@ -52,6 +53,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
     datefmt="%Y-%m-%dT%H:%M:%S",
 )
+
 
 def get_logger(name: str) -> logging.Logger:
     return logging.getLogger(name)

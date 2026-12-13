@@ -1,6 +1,6 @@
 from .cftc import CFTCSource
-from .news import NewsSource
 from .cme import CMESource
 from .gdelt import GDELTSource
+from .news import NewsSource
 
-__all__ = ["CFTCSource", "NewsSource", "CMESource", "GDELTSource"]
+__all__ = ["CFTCSource", "CMESource", "GDELTSource", "NewsSource"]

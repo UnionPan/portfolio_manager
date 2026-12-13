@@ -9,19 +9,18 @@ Adding more feeds is trivial — just extend the FEEDS dict.
 """
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 import feedparser
-import requests
 
 from .base import BaseSource, RawSignal
 
 
 class FeedConfig(NamedTuple):
     url: str
-    commodity_tags: list[str]   # broad tags for filtering/labeling
+    commodity_tags: list[str]  # broad tags for filtering/labeling
     source_label: str
 
 
@@ -60,61 +59,61 @@ FEEDS: list[FeedConfig] = [
 KEYWORD_COMMODITY_MAP: dict[str, str] = {
     # Energy — specific compounds MUST come before generic "oil"
     # because we match word-bounded keywords in insertion order.
-    "heating oil":              "heating_oil",
-    "distillate":               "heating_oil",
-    "soybean oil":              "soybean_oil",    # anchor before "oil"
-    "soy oil":                  "soybean_oil",
-    "brent":                    "crude_oil_brent",
-    "wti":                      "crude_oil_wti",
-    "west texas intermediate":  "crude_oil_wti",
-    "crude":                    "crude_oil_wti",
-    "oil price":                "crude_oil_wti",
-    "oil":                      "crude_oil_wti",   # generic fallback
-    "gasoline":                 "rbob_gasoline",
-    "rbob":                     "rbob_gasoline",
-    "natural gas":              "natural_gas",
-    "lng":                      "natural_gas",
-    "henry hub":                "natural_gas",
+    "heating oil": "heating_oil",
+    "distillate": "heating_oil",
+    "soybean oil": "soybean_oil",  # anchor before "oil"
+    "soy oil": "soybean_oil",
+    "brent": "crude_oil_brent",
+    "wti": "crude_oil_wti",
+    "west texas intermediate": "crude_oil_wti",
+    "crude": "crude_oil_wti",
+    "oil price": "crude_oil_wti",
+    "oil": "crude_oil_wti",  # generic fallback
+    "gasoline": "rbob_gasoline",
+    "rbob": "rbob_gasoline",
+    "natural gas": "natural_gas",
+    "lng": "natural_gas",
+    "henry hub": "natural_gas",
     # Metals
-    "platinum":                 "platinum",
-    "palladium":                "palladium",
-    "gold":                     "gold",
-    "silver":                   "silver",
-    "copper":                   "copper",
+    "platinum": "platinum",
+    "palladium": "palladium",
+    "gold": "gold",
+    "silver": "silver",
+    "copper": "copper",
     # Grains — most specific wheat grade first
-    "hard red winter":          "wheat_hrw",
-    "hrw wheat":                "wheat_hrw",
-    "hard red spring":          "wheat_hrs",
-    "spring wheat":             "wheat_hrs",
-    "soft red winter":          "wheat_srw",
-    "chicago wheat":            "wheat_srw",
-    "wheat":                    "wheat_srw",   # default to CBOT SRW
+    "hard red winter": "wheat_hrw",
+    "hrw wheat": "wheat_hrw",
+    "hard red spring": "wheat_hrs",
+    "spring wheat": "wheat_hrs",
+    "soft red winter": "wheat_srw",
+    "chicago wheat": "wheat_srw",
+    "wheat": "wheat_srw",  # default to CBOT SRW
     # "soybean oil" / "soy oil" are defined up in Energy (above "oil") so
     # they resolve correctly with first-match-wins.
-    "soybean meal":             "soybean_meal",
-    "soy meal":                 "soybean_meal",
-    "soybean":                  "soybeans",
-    "soybeans":                 "soybeans",
-    "soy":                      "soybeans",
-    "corn":                     "corn",
-    "maize":                    "corn",
-    "oats":                     "oats",
-    "rice":                     "rough_rice",
+    "soybean meal": "soybean_meal",
+    "soy meal": "soybean_meal",
+    "soybean": "soybeans",
+    "soybeans": "soybeans",
+    "soy": "soybeans",
+    "corn": "corn",
+    "maize": "corn",
+    "oats": "oats",
+    "rice": "rough_rice",
     # Softs
-    "sugar":                    "sugar",
-    "coffee":                   "coffee",
-    "arabica":                  "coffee",
-    "robusta":                  "coffee",
-    "cocoa":                    "cocoa",
-    "cotton":                   "cotton",
-    "orange juice":             "orange_juice",
+    "sugar": "sugar",
+    "coffee": "coffee",
+    "arabica": "coffee",
+    "robusta": "coffee",
+    "cocoa": "cocoa",
+    "cotton": "cotton",
+    "orange juice": "orange_juice",
     # Livestock
-    "feeder cattle":            "feeder_cattle",
-    "live cattle":              "live_cattle",
-    "lean hogs":                "lean_hogs",
+    "feeder cattle": "feeder_cattle",
+    "live cattle": "live_cattle",
+    "lean hogs": "lean_hogs",
     # Other
-    "lumber":                   "lumber",
-    "class iii milk":           "milk_cl3",
+    "lumber": "lumber",
+    "class iii milk": "milk_cl3",
 }
 
 
@@ -136,14 +135,11 @@ class NewsSource(BaseSource):
                         signals.append(signal)
             except Exception as exc:
                 from config import get_logger
-                get_logger(self.name).warning(
-                    f"Feed {feed_cfg.source_label} failed: {exc}"
-                )
+
+                get_logger(self.name).warning(f"Feed {feed_cfg.source_label} failed: {exc}")
         return signals
 
-    def _entry_to_signal(
-        self, entry, feed_cfg: FeedConfig
-    ) -> RawSignal | None:
+    def _entry_to_signal(self, entry, feed_cfg: FeedConfig) -> RawSignal | None:
         title = getattr(entry, "title", "")
         summary = getattr(entry, "summary", "")
         link = getattr(entry, "link", "")
@@ -152,7 +148,7 @@ class NewsSource(BaseSource):
         # Detect commodity from text
         commodity = self._detect_commodity(text)
         if commodity is None:
-            commodity = "general"   # keep anyway; aggregator can filter
+            commodity = "general"  # keep anyway; aggregator can filter
 
         # Parse timestamp
         ts = self._parse_time(entry)
@@ -188,7 +184,7 @@ class NewsSource(BaseSource):
     # Class-level cache of compiled patterns. `_compiled_patterns` is a list
     # of (compiled_regex, commodity) tuples in KEYWORD_COMMODITY_MAP order,
     # so first-match-wins is preserved.
-    _compiled_patterns = [
+    _compiled_patterns: ClassVar[list[tuple[re.Pattern[str], str]]] = [
         (re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE), slug)
         for kw, slug in KEYWORD_COMMODITY_MAP.items()
     ]
@@ -197,9 +193,7 @@ class NewsSource(BaseSource):
     def _parse_time(entry) -> datetime:
         if hasattr(entry, "published"):
             try:
-                return parsedate_to_datetime(entry.published).astimezone(
-                    timezone.utc
-                )
+                return parsedate_to_datetime(entry.published).astimezone(UTC)
             except Exception:
                 pass
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)

@@ -27,7 +27,7 @@ sentiment proxy used in commodity markets.
 """
 
 import io
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 import requests
@@ -47,67 +47,62 @@ from .base import BaseSource, RawSignal
 # CFTC f_disagg.txt rows (already uppercased downstream before matching).
 COMMODITY_MAP: dict[str, str] = {
     # ── Energy ──────────────────────────────────────────────────────────────
-    "CRUDE OIL, BRENT":           "crude_oil_brent",
-    "BRENT CRUDE":                "crude_oil_brent",
-    "CRUDE OIL, LIGHT SWEET":     "crude_oil_wti",
-    "WTI FINANCIAL":              "crude_oil_wti",
-    "CRUDE OIL":                  "crude_oil_wti",   # generic fallback (legacy alias)
-    "NATURAL GAS":                "natural_gas",
-    "NY HARBOR ULSD":             "heating_oil",
-    "#2 HEATING OIL":             "heating_oil",
-    "RBOB GASOLINE":              "rbob_gasoline",
-    "GASOLINE BLENDSTOCK":        "rbob_gasoline",
-
+    "CRUDE OIL, BRENT": "crude_oil_brent",
+    "BRENT CRUDE": "crude_oil_brent",
+    "CRUDE OIL, LIGHT SWEET": "crude_oil_wti",
+    "WTI FINANCIAL": "crude_oil_wti",
+    "CRUDE OIL": "crude_oil_wti",  # generic fallback (legacy alias)
+    "NATURAL GAS": "natural_gas",
+    "NY HARBOR ULSD": "heating_oil",
+    "#2 HEATING OIL": "heating_oil",
+    "RBOB GASOLINE": "rbob_gasoline",
+    "GASOLINE BLENDSTOCK": "rbob_gasoline",
     # ── Metals ──────────────────────────────────────────────────────────────
-    "GOLD":                       "gold",
-    "SILVER":                     "silver",
-    "COPPER":                     "copper",
-    "PLATINUM":                   "platinum",
-    "PALLADIUM":                  "palladium",
-
+    "GOLD": "gold",
+    "SILVER": "silver",
+    "COPPER": "copper",
+    "PLATINUM": "platinum",
+    "PALLADIUM": "palladium",
     # ── Grains (specific wheat / soy variants first) ────────────────────────
-    "WHEAT-SRW":                  "wheat_srw",
-    "WHEAT-HRW":                  "wheat_hrw",
-    "WHEAT-HRSPRING":             "wheat_hrs",
-    "WHEAT":                      "wheat_srw",       # generic fallback
-    "CORN":                       "corn",
-    "SOYBEAN OIL":                "soybean_oil",
-    "SOYBEAN MEAL":               "soybean_meal",
-    "SOYBEANS":                   "soybeans",
-    "SOYBEAN":                    "soybeans",        # singular safety net
-    "OATS":                       "oats",
-    "ROUGH RICE":                 "rough_rice",
-
+    "WHEAT-SRW": "wheat_srw",
+    "WHEAT-HRW": "wheat_hrw",
+    "WHEAT-HRSPRING": "wheat_hrs",
+    "WHEAT": "wheat_srw",  # generic fallback
+    "CORN": "corn",
+    "SOYBEAN OIL": "soybean_oil",
+    "SOYBEAN MEAL": "soybean_meal",
+    "SOYBEANS": "soybeans",
+    "SOYBEAN": "soybeans",  # singular safety net
+    "OATS": "oats",
+    "ROUGH RICE": "rough_rice",
     # ── Softs ───────────────────────────────────────────────────────────────
-    "SUGAR NO. 11":               "sugar",
-    "SUGAR":                      "sugar",
-    "COFFEE C":                   "coffee",
-    "COFFEE":                     "coffee",
-    "COCOA":                      "cocoa",
-    "COTTON NO. 2":               "cotton",
-    "COTTON":                     "cotton",
-    "FRZN CONCENTRATED ORANGE":   "orange_juice",
-    "ORANGE JUICE":               "orange_juice",
-
+    "SUGAR NO. 11": "sugar",
+    "SUGAR": "sugar",
+    "COFFEE C": "coffee",
+    "COFFEE": "coffee",
+    "COCOA": "cocoa",
+    "COTTON NO. 2": "cotton",
+    "COTTON": "cotton",
+    "FRZN CONCENTRATED ORANGE": "orange_juice",
+    "ORANGE JUICE": "orange_juice",
     # ── Livestock ───────────────────────────────────────────────────────────
-    "LIVE CATTLE":                "live_cattle",
-    "FEEDER CATTLE":              "feeder_cattle",
-    "LEAN HOGS":                  "lean_hogs",
-
+    "LIVE CATTLE": "live_cattle",
+    "FEEDER CATTLE": "feeder_cattle",
+    "LEAN HOGS": "lean_hogs",
     # ── Other ───────────────────────────────────────────────────────────────
-    "LUMBER":                     "lumber",
-    "MILK":                       "milk_cl3",
+    "LUMBER": "lumber",
+    "MILK": "milk_cl3",
 }
 
 CFTC_DISAGG_URL = "https://www.cftc.gov/dea/newcot/f_disagg.txt"
 
 # Confirmed positional column indices from live file (no header row)
-COL_MARKET   = 0
-COL_DATE     = 2
-COL_OI       = 7
-COL_CM_LONG  = 8
+COL_MARKET = 0
+COL_DATE = 2
+COL_OI = 7
+COL_CM_LONG = 8
 COL_CM_SHORT = 9
-COL_MM_LONG  = 13
+COL_MM_LONG = 13
 COL_MM_SHORT = 14
 
 
@@ -137,15 +132,17 @@ class CFTCSource(BaseSource):
 
             # Parse report date
             try:
-                ts = datetime.strptime(
-                    str(row.iloc[COL_DATE]).strip(), "%Y-%m-%d"
-                ).replace(tzinfo=timezone.utc)
+                ts = datetime.strptime(str(row.iloc[COL_DATE]).strip(), "%Y-%m-%d").replace(
+                    tzinfo=UTC
+                )
             except ValueError:
-                ts = datetime.now(timezone.utc)
+                ts = datetime.now(UTC)
 
-            mm_long  = self._safe_int(row.iloc[COL_MM_LONG])
+            mm_long = self._safe_int(row.iloc[COL_MM_LONG])
             mm_short = self._safe_int(row.iloc[COL_MM_SHORT])
-            mm_net   = (mm_long - mm_short) if (mm_long is not None and mm_short is not None) else None
+            mm_net = (
+                (mm_long - mm_short) if (mm_long is not None and mm_short is not None) else None
+            )
 
             signals.append(
                 RawSignal(
@@ -155,12 +152,12 @@ class CFTCSource(BaseSource):
                     signal_type="positioning",
                     payload={
                         "market_name": market_name,
-                        "managed_money_long":  mm_long,
+                        "managed_money_long": mm_long,
                         "managed_money_short": mm_short,
-                        "managed_money_net":   mm_net,
-                        "commercial_long":     self._safe_int(row.iloc[COL_CM_LONG]),
-                        "commercial_short":    self._safe_int(row.iloc[COL_CM_SHORT]),
-                        "open_interest":       self._safe_int(row.iloc[COL_OI]),
+                        "managed_money_net": mm_net,
+                        "commercial_long": self._safe_int(row.iloc[COL_CM_LONG]),
+                        "commercial_short": self._safe_int(row.iloc[COL_CM_SHORT]),
+                        "open_interest": self._safe_int(row.iloc[COL_OI]),
                     },
                     tags=["cot", "weekly", "positioning"],
                 )

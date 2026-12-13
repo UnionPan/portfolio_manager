@@ -28,10 +28,9 @@ class PubSubPublisher:
 
     def _init_gcp_client(self):
         from google.cloud import pubsub_v1
+
         self._client = pubsub_v1.PublisherClient()
-        self._topic_path = self._client.topic_path(
-            config.GCP_PROJECT_ID, self.topic_id
-        )
+        self._topic_path = self._client.topic_path(config.GCP_PROJECT_ID, self.topic_id)
         log.info(f"Pub/Sub publisher connected to {self._topic_path}")
 
     def publish(self, payload: dict[str, Any]) -> str | None:

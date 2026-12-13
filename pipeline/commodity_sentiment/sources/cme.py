@@ -18,7 +18,7 @@ Commodity slugs MUST line up with the names emitted by sources/cftc.py so the
 aggregator joins them correctly.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import yfinance as yf
 
@@ -26,42 +26,37 @@ from .base import BaseSource, RawSignal
 
 FUTURES_MAP: dict[str, str] = {
     # Energy
-    "CL=F":  "crude_oil_wti",
-    "BZ=F":  "crude_oil_brent",
-    "NG=F":  "natural_gas",
-    "HO=F":  "heating_oil",
-    "RB=F":  "rbob_gasoline",
-
+    "CL=F": "crude_oil_wti",
+    "BZ=F": "crude_oil_brent",
+    "NG=F": "natural_gas",
+    "HO=F": "heating_oil",
+    "RB=F": "rbob_gasoline",
     # Metals
-    "GC=F":  "gold",
-    "SI=F":  "silver",
-    "HG=F":  "copper",
-    "PL=F":  "platinum",
-    "PA=F":  "palladium",
-
+    "GC=F": "gold",
+    "SI=F": "silver",
+    "HG=F": "copper",
+    "PL=F": "platinum",
+    "PA=F": "palladium",
     # Grains
-    "ZC=F":  "corn",
-    "ZW=F":  "wheat_srw",
-    "KE=F":  "wheat_hrw",
+    "ZC=F": "corn",
+    "ZW=F": "wheat_srw",
+    "KE=F": "wheat_hrw",
     "MWE=F": "wheat_hrs",
-    "ZS=F":  "soybeans",
-    "ZL=F":  "soybean_oil",
-    "ZM=F":  "soybean_meal",
-    "ZO=F":  "oats",
-    "ZR=F":  "rough_rice",
-
+    "ZS=F": "soybeans",
+    "ZL=F": "soybean_oil",
+    "ZM=F": "soybean_meal",
+    "ZO=F": "oats",
+    "ZR=F": "rough_rice",
     # Softs
-    "SB=F":  "sugar",
-    "KC=F":  "coffee",
-    "CC=F":  "cocoa",
-    "CT=F":  "cotton",
-    "OJ=F":  "orange_juice",
-
+    "SB=F": "sugar",
+    "KC=F": "coffee",
+    "CC=F": "cocoa",
+    "CT=F": "cotton",
+    "OJ=F": "orange_juice",
     # Livestock
-    "LE=F":  "live_cattle",
-    "GF=F":  "feeder_cattle",
-    "HE=F":  "lean_hogs",
-
+    "LE=F": "live_cattle",
+    "GF=F": "feeder_cattle",
+    "HE=F": "lean_hogs",
     # Other
     "LBR=F": "lumber",
 }
@@ -87,9 +82,8 @@ class CMESource(BaseSource):
                     signals.append(signal)
             except Exception as exc:
                 from config import get_logger
-                get_logger(self.name).warning(
-                    f"Ticker {ticker} failed: {exc}"
-                )
+
+                get_logger(self.name).warning(f"Ticker {ticker} failed: {exc}")
         return signals
 
     def _fetch_ticker(self, ticker: str, commodity: str) -> RawSignal | None:
@@ -114,7 +108,7 @@ class CMESource(BaseSource):
         # Try to get options data for implied vol proxy (may not exist for all futures)
         iv_atm = self._get_iv_proxy(t)
 
-        ts = datetime.now(timezone.utc)
+        ts = datetime.now(UTC)
 
         return RawSignal(
             source=self.name,

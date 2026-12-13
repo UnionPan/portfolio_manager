@@ -112,6 +112,7 @@ agents/    LLM tool-use agents (research, portfolio) + tools + evals
 app/       dashboard: backend/ (FastAPI) + frontend/ (Vite + React + TS)
 pm/        installable-app layer: config + the portfolio-manager CLI
 pipeline/  data pipeline: AWS collectors (CDK) + GCP mirror, MLflow, training (pipeline/gcp)
+           + weekly commodity sentiment job (pipeline/commodity_sentiment, its own GCP project)
 scripts/   process launchers + one-shot CLIs (e.g. refresh_positions, pipeline_setup)
 docs/      guides, roadmap, architecture, write-ups
 tests/     pytest
